@@ -18,6 +18,8 @@ QUANPIN_RECIPE = ROOT / 'recipe/wanxiang-v1/wanxiang.schema.yaml'
 PACK_IDS = ['personal-pack-quanpin', 'personal-pack-t9', 'personal-pack-xiaohe']
 PACK_LINE = '\n  packs: [rerime_personal_pack]  #'
 T9 = ROOT / 'recipe/wanxiang-v1/wanxiang_t9.schema.yaml'
+MIXED_RECIPE = ROOT / 'recipe/wanxiang-v1/wanxiang_mixedcode.schema.yaml'
+MIXED_ID = 'mixed-code-number-symbol-spellings'
 XIAOHE_RECIPE = ROOT / 'recipe/wanxiang-v1/wanxiang_xiaohe.schema.yaml'
 
 
@@ -61,7 +63,7 @@ class RecipeCorrectionsTests(unittest.TestCase):
         t9_ids = ['t9-rerime-script-translator', 't9-tail-completion']
         for profile, expected in [(PROFILE, ['tei-is-a-syllable']), (PROFILE_V2, ['tei-is-a-syllable', *t9_ids]),
                                   (PROFILE_V4, ['tei-is-a-syllable', *t9_ids, 'v4-deploys-xiaohe',
-                                               'xiaohe-two-key-abbreviation', *PACK_IDS])]:
+                                               'xiaohe-two-key-abbreviation', *PACK_IDS, MIXED_ID])]:
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
                 with patch('adapt.download', fake_download):
@@ -140,6 +142,34 @@ class RecipeCorrectionsTests(unittest.TestCase):
             apply(output, PROFILE_V4)
             self.assertEqual({n.name: n.read_bytes() for n in output.iterdir()}, once)
         self.assertNotIn('rerime_personal_pack', QUANPIN_RECIPE.read_text())
+
+    def test_v4_reads_mixed_code_numbers_and_symbols(self):
+        # Upstream's own mixed rules replace the recipe's four tone-stripping lines in v4 only:
+        # numbers read as Pinyin (20 = er shi), hyphens separate, leftover digits are erased.
+        recipe_before = MIXED_RECIPE.read_bytes()
+        for profile in (PROFILE, PROFILE_V2, PROFILE_V4):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                with patch('adapt.download', fake_download):
+                    build(work, 'a' * 40, profile)
+                schema = (work / 'adapted/wanxiang_mixedcode.schema.yaml').read_text()
+                recipe = MIXED_RECIPE.read_text()
+                if profile != PROFILE_V4:
+                    self.assertEqual(schema, recipe)
+                    continue
+                removed = set(recipe.splitlines()) - set(schema.splitlines())
+                added = [l for l in schema.splitlines() if l not in recipe.splitlines()]
+                self.assertEqual(removed, {"    - xlit/āáǎàōóǒòēéěèīíǐìūúǔùǖǘǚǜüńňǹ/aaaaooooeeeeiiiiuuuuvvvvvnnn/", '  algebra:'})
+                self.assertEqual(len([l for l in added if l.startswith('    - ')]), 54)  # 3 of the 57 equal recipe lines
+                algebra = schema[schema.index('  algebra:'):schema.index('\ntranslator:\n')]
+                rules = [l.strip()[2:] for l in algebra.splitlines()[1:]]
+                self.assertEqual(len(rules), 57)
+                self.assertIn("derive/([2-9])0(?!0)/$1'shí'/", rules)
+                self.assertIn("derive/2/'èr'/", rules)
+                self.assertIn("derive/-/'/", rules)
+                self.assertEqual(rules[-1], "erase/.*[\\-+'_#@\\.·0-9].*$/")
+                self.assertLess(rules.index("derive/2/'èr'/"), rules.index("xform/'//"))
+        self.assertEqual(MIXED_RECIPE.read_bytes(), recipe_before)
 
     def test_profile_scoped_corrections_must_apply_in_their_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
