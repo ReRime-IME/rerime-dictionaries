@@ -64,6 +64,8 @@ that does not know v4 never asks for the v4 channel.
   (joined 小鹤 codes, written by the App like `rerime_personal_t9`; IME-547 task D). Since
   ReRime IME-710 the main translator also mounts `rerime_personal_pack`, the App-compiled pack
   of imported words shared with 全拼 and nine-key ([recipe corrections](recipe-corrections.md)).
+- **Mixed-code words.** The mixed table's prism carries 小鹤 spellings beside 全拼's since ReRime
+  IME-783 (`bvj` B站, `jmerui` 歼-20; [recipe corrections](recipe-corrections.md)).
 - **Everything else** (switches, English and mixed tables, emoji, traditional, punctuation)
   is the 全拼 schema's.
 - **Schema list.** The v4-only correction `v4-deploys-xiaohe` adds `wanxiang_xiaohe` to

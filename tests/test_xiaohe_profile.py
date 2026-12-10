@@ -224,7 +224,8 @@ class XiaoheConsumerTests(unittest.TestCase):
     def test_cases_are_real_xiaohe_codes(self):
         words = {'你好': 'ni hao', '是的': 'shi de', '中国': 'zhong guo', '中國': 'zhong guo', '知': 'zhi',
                  '第一个': 'di yi ge', '正': 'zheng',
-                 '中国人民': 'zhong guo ren min', '今天天气': 'jin tian tian qi', '瑞莱姆工坊': 'rui lai mu gong fang'}
+                 '中国人民': 'zhong guo ren min', '今天天气': 'jin tian tian qi', '瑞莱姆工坊': 'rui lai mu gong fang',
+                 '歼-20': 'jian er shi'}
         for label, schema, text, expected, mode, feed, comment in [*XIAOHE_CASES, XIAOHE_PERSONAL_CASE]:
             with self.subTest(case=label):
                 self.assertEqual((schema, feed), ('wanxiang_xiaohe', 'keys'))
