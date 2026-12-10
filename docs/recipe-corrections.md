@@ -52,6 +52,13 @@ Current corrections:
   only) add `packs: [rerime_personal_pack]` to the main translator of `wanxiang`, `wanxiang_t9`
   and `wanxiang_xiaohe`, directly under `dictionary: wanxiang`. See below.
 
+- `mixed-code-number-symbol-spellings` (ReRime IME-751, v4 only) replaces the mixed-code schema's
+  four tone-stripping rules with upstream's own `mixed/混合派生` and `mixed/全拼` rules (57 lines,
+  revision `4f2ca311`), so codes with digits and symbols can be typed (`jianershi` 歼-20, `usbc`
+  USB-C, `jiabaliu` +86). Before it, 344 of the 1,844 mixed entries could never be typed.
+- `mixed-code-xiaohe-spellings` (ReRime IME-783, v4 only) amends the correction above so the same
+  prism also holds 小鹤双拼 spellings (`bvj` B站, `txuuj` T恤衫, `jmerui` 歼-20). See below.
+
 A correction may name `profiles`. It then applies only to builds of those profiles
 (the nine-key schema is not part of a v1 build, and only v4 lists the 小鹤 schema), and within them it must apply like
 any other: a missing file or rule line stops the build. A correction without
@@ -81,6 +88,12 @@ with the stock translator in its scratch copy (`t9_rerime_translator`,
 `t9_tail_completion` in the consumer receipt). ReRime's `nine-key.ranking-benchmark`
 measures the ranking itself.
 
+A correction may name `amends`: an earlier correction of the same file and profiles whose
+replacement it rewrites in part. Each still has to apply in its build; on repeat application the
+amended one counts as applied when its own `find` is gone and the amending replacement stands.
+An `amends` that names no earlier correction, another file or other profiles, or a correction
+already amended, stops the build with `recipe-correction-amends:<id>`.
+
 To correct another upstream rule, add an entry with the exact `find` line
 (including indentation and newline), its `replace` line, a reason and the
 evidence, then run the tests.
@@ -101,6 +114,32 @@ writes them only for rows the pack cannot hold. The pack is user data: it is nev
 package, its manifest or the corresponding source. The consumer checks that a v4 build mounts
 the pack once in each main translator and types every case with no pack present.
 
+## 小鹤双拼 spellings in the mixed-code prism (IME-783)
+
+The 小鹤 schema mounts the mixed-code table (`table_translator@mixed`, `dictionary:
+wanxiang_mixedcode`) through the prism of the same name, which the `wanxiang_mixedcode` schema
+compiles. Desktop Rime compiles one scheme's spellings into it: `mixed/全拼` or, for a 小鹤 user,
+`mixed/小鹤双拼`. ReRime ships both schemes in one package, so with 全拼 spellings only, 1,363 of
+the 1,583 mixed entries that contain Chinese could not be typed with 小鹤 keys (ReRime IME-776).
+A second prism would be a new runtime file, and the v4 file inventory that installed Apps verify
+admits none, so the one prism carries both:
+
+- the 49 `混合派生` rules and the tone `xlit`, unchanged;
+- `derive/^|'/!/` makes a copy of every spelling with each reading boundary (and its start)
+  marked `!`. That copy takes the `mixed/全拼` rules: their apostrophe removal is the marks, and
+  their first-syllable `v` rules are anchored after the leading mark. Every `mixed/小鹤双拼` rule
+  is anchored at the start or an apostrophe, so none can touch a marked copy;
+- the unmarked spellings take the `mixed/小鹤双拼` block verbatim (revision `4f2ca311`), ending in
+  lower case and the erase of anything with a digit or symbol;
+- `xform/!//` removes the marks.
+
+The result is, code for code, the 全拼 spellings of the amended correction plus upstream's 小鹤
+ones (`tests/test_recipe_corrections.py` checks this on sample codes; ReRime IME-783 checked all
+1,828 codes and measured the effect). 全拼 also accepts a 小鹤 spelling of a mixed entry (`bvj`
+B站): mixed entries stay behind the Chinese candidates in both schemes, and ReRime measured no
+change in the first nine candidates of 1,388 common 全拼 inputs. The prism grows from 438,200 to
+about 629,000 bytes. The consumer types `jmerui` → 歼-20 in 小鹤 (`xh-mixed-word`).
+
 ## Verification
 
 - `tests/test_recipe_corrections.py` covers:
@@ -112,6 +151,9 @@ the pack once in each main translator and types every case with no pack present.
     translator with every recipe line kept;
   - the personal pack line is added to the three main translators of v4 builds only,
     directly under their dictionary, and the 我的词条 table translators stay;
+  - the mixed-code algebra of v4 builds: upstream's number and symbol rules (IME-751), and
+    with the 小鹤 amendment exactly the 全拼 spellings plus the 小鹤 ones on sample codes
+    (IME-783); an amendment must follow its target in the same file and profiles;
   - repeat application is idempotent;
   - a reworded or missing rule stops the build;
   - only the one rule line changes.

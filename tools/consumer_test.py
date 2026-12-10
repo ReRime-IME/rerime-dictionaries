@@ -47,7 +47,9 @@ XIAOHE_CASES=[('xh-nihao','wanxiang_xiaohe','nihc','你好','simplified','keys',
   ('xh-zh-is-v','wanxiang_xiaohe','vi','知','simplified','keys','zhi'),
   ('xh-symbol-shift-v','wanxiang_xiaohe','Vjt','→','simplified','keys','-'),
   ('xh-symbol-slash','wanxiang_xiaohe','/jt','→','simplified','keys','-'),
-  ('xh-traditional','wanxiang_xiaohe','vsgo','中國','traditional','keys','zhong guo')]
+  ('xh-traditional','wanxiang_xiaohe','vsgo','中國','traditional','keys','zhong guo'),
+  # IME-783: the mixed-code prism also carries 小鹤 spellings (歼 jm, 二 er, 十 ui).
+  ('xh-mixed-word','wanxiang_xiaohe','jmerui','歼-20','simplified','keys','-')]
 # Imported personal words reach 小鹤 only through their companion table, keyed by joined
 # 小鹤 codes (瑞 rv 莱 ld 姆 mu 工 gs 坊 fh), as the App will write it.
 XIAOHE_PERSONAL_CASE=('xh-personal','wanxiang_xiaohe','rvldmugsfh','瑞莱姆工坊','simplified','keys','-')

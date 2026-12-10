@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,7 @@ PACK_LINE = '\n  packs: [rerime_personal_pack]  #'
 T9 = ROOT / 'recipe/wanxiang-v1/wanxiang_t9.schema.yaml'
 MIXED_RECIPE = ROOT / 'recipe/wanxiang-v1/wanxiang_mixedcode.schema.yaml'
 MIXED_ID = 'mixed-code-number-symbol-spellings'
+MIXED_XIAOHE_ID = 'mixed-code-xiaohe-spellings'
 XIAOHE_RECIPE = ROOT / 'recipe/wanxiang-v1/wanxiang_xiaohe.schema.yaml'
 
 
@@ -35,6 +37,44 @@ def fake_download(url, target):
     else:
         content += '...\n你好\tni hao\t10\n' + (WEIGHT_ROWS if schema == 'wanxiang_fixture' else '')
     target.write_text(content)
+
+
+def algebra_rules(text):
+    """The rule lines of a speller algebra block (or of a correction's lines), comments dropped."""
+    if '\ntranslator:\n' in text:
+        text = text[:text.index('\ntranslator:\n')]
+    if '  algebra:' in text:
+        text = text[text.index('  algebra:'):].split('\n', 1)[1]
+    return [l.strip()[2:] for l in text.splitlines() if l.strip().startswith('- ')]
+
+
+def spellings(rules, code):
+    """librime's spelling algebra over one code: xlit, xform, derive, erase (boost formats $n, \\L, \\U)."""
+    result = {code}
+    for rule in rules:
+        name = re.match(r'(xform|derive|xlit|erase)', rule).group(1)
+        parts = rule[len(name) + 1:].split(rule[len(name)])
+        if name == 'xlit':
+            result = {s.translate(str.maketrans(parts[0], parts[1])) for s in result}
+            continue
+        if name == 'erase':
+            result = {s for s in result if not re.fullmatch(parts[0], s)}
+            continue
+        pattern, case = re.compile(parts[0]), parts[1][1] if parts[1][:2] in ('\\L', '\\U') else None
+        template = re.sub(r'\$(\d)', r'\\g<\1>', parts[1][2:] if case else parts[1])
+
+        def replace(match):
+            out = match.expand(template)
+            return out.lower() if case == 'L' else out.upper() if case == 'U' else out
+        out = set()
+        for s in result:
+            changed = pattern.sub(replace, s) if pattern.search(s) else s
+            if name == 'derive' or changed == s:
+                out.add(s)
+            if changed:
+                out.add(changed)
+        result = out
+    return result
 
 
 class RecipeCorrectionsTests(unittest.TestCase):
@@ -63,7 +103,8 @@ class RecipeCorrectionsTests(unittest.TestCase):
         t9_ids = ['t9-rerime-script-translator', 't9-tail-completion']
         for profile, expected in [(PROFILE, ['tei-is-a-syllable']), (PROFILE_V2, ['tei-is-a-syllable', *t9_ids]),
                                   (PROFILE_V4, ['tei-is-a-syllable', *t9_ids, 'v4-deploys-xiaohe',
-                                               'xiaohe-two-key-abbreviation', *PACK_IDS, MIXED_ID])]:
+                                               'xiaohe-two-key-abbreviation', *PACK_IDS, MIXED_ID,
+                                               MIXED_XIAOHE_ID])]:
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
                 with patch('adapt.download', fake_download):
@@ -146,11 +187,16 @@ class RecipeCorrectionsTests(unittest.TestCase):
     def test_v4_reads_mixed_code_numbers_and_symbols(self):
         # Upstream's own mixed rules replace the recipe's four tone-stripping lines in v4 only:
         # numbers read as Pinyin (20 = er shi), hyphens separate, leftover digits are erased.
+        # This is the IME-751 correction alone; IME-783 amends it (next test).
         recipe_before = MIXED_RECIPE.read_bytes()
+        data = json.loads(DATA.read_text())
+        without = dict(data, corrections=[c for c in data['corrections'] if c['id'] != MIXED_XIAOHE_ID])
         for profile in (PROFILE, PROFILE_V2, PROFILE_V4):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
-                with patch('adapt.download', fake_download):
+                alone = work / 'corrections.json'
+                alone.write_text(json.dumps(without))
+                with patch('adapt.download', fake_download), patch('recipe_corrections.DATA', alone):
                     build(work, 'a' * 40, profile)
                 schema = (work / 'adapted/wanxiang_mixedcode.schema.yaml').read_text()
                 recipe = MIXED_RECIPE.read_text()
@@ -170,6 +216,80 @@ class RecipeCorrectionsTests(unittest.TestCase):
                 self.assertEqual(rules[-1], "erase/.*[\\-+'_#@\\.·0-9].*$/")
                 self.assertLess(rules.index("derive/2/'èr'/"), rules.index("xform/'//"))
         self.assertEqual(MIXED_RECIPE.read_bytes(), recipe_before)
+
+    def test_v4_mixed_code_also_reads_xiaohe_codes(self):
+        # IME-783: the one mixed prism carries upstream's 小鹤双拼 spellings beside 全拼's. The
+        # 全拼 rules run on a copy whose reading boundaries are marked !, so no 小鹤 rule touches
+        # it; every other spelling takes the 小鹤 block verbatim; the marks are removed last.
+        data = json.loads(DATA.read_text())
+        first = next(c for c in data['corrections'] if c['id'] == MIXED_ID)
+        amend = next(c for c in data['corrections'] if c['id'] == MIXED_XIAOHE_ID)
+        self.assertEqual(amend['amends'], MIXED_ID)
+        self.assertTrue(first['replace'].endswith(amend['find']))
+        for profile in (PROFILE, PROFILE_V2, PROFILE_V4):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                with patch('adapt.download', fake_download):
+                    build(work, 'a' * 40, profile)
+                schema = (work / 'adapted/wanxiang_mixedcode.schema.yaml').read_text()
+                if profile != PROFILE_V4:
+                    self.assertEqual(schema, MIXED_RECIPE.read_text())
+                    continue
+                rules = algebra_rules(schema)
+                derivation = algebra_rules(first['replace'])[:49]
+                quanpin = algebra_rules(first['replace'])[49:]
+                xiaohe = [quanpin[0]] + algebra_rules(amend['replace'])[4:-1]
+                self.assertEqual(rules[:49], derivation)
+                self.assertEqual(rules[49:53], [quanpin[0], "derive/^|'/!/", 'derive/^!([nl])ue$/!$1ve/',
+                                                'derive/^!([jqxy])u/!$1v/'])
+                self.assertEqual(rules[53:], xiaohe[1:] + ['xform/!//'])
+                self.assertEqual(len(xiaohe), 32)
+                self.assertNotIn("xform/'//", rules)
+                # Every code keeps exactly its 全拼 spellings and gains exactly its 小鹤 ones.
+                for code, quanpin_typed, xiaohe_typed in [
+                        ("B'zhàn", 'bzhan', 'bvj'), ('jiān-20', 'jianershi', 'jmerui'),
+                        ("T'xù'shān", 'txushan', 'txuuj'), ("kǎ'lā'OK", 'kalaok', 'kala' + 'ok'),
+                        ("lüè'duó", 'lveduo', 'ltdo'), ("jù'zi", 'jvzi', 'jvzi'), ('USB-C', 'usbc', 'usbc')]:
+                    old = spellings(derivation + quanpin, code)
+                    new = spellings(rules, code)
+                    self.assertEqual(new, old | spellings(derivation + xiaohe, code), code)
+                    self.assertIn(quanpin_typed, old, code)
+                    self.assertIn(xiaohe_typed, new, code)
+                    self.assertFalse(any('!' in s for s in new), code)
+        # Repeat application leaves the corrected copy as it was.
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'adapted'
+            output.mkdir()
+            (output / 'wanxiang_mixedcode.schema.yaml').write_bytes(MIXED_RECIPE.read_bytes())
+            only = dict(data, corrections=[first, amend])
+            with patch('recipe_corrections.json.loads', return_value=only):
+                apply(output, PROFILE_V4)
+                once = (output / 'wanxiang_mixedcode.schema.yaml').read_bytes()
+                apply(output, PROFILE_V4)
+            self.assertEqual((output / 'wanxiang_mixedcode.schema.yaml').read_bytes(), once)
+            # A copy carrying the amended correction's own text (no amendment) is also accepted
+            # by the first and then amended; one with the recipe's line still present is not.
+            broken = once.decode().replace('    - xform/!//\n', '')
+            (output / 'wanxiang_mixedcode.schema.yaml').write_text(broken)
+            with patch('recipe_corrections.json.loads', return_value=only), \
+                    self.assertRaisesRegex(ValueError, 'recipe-correction-missing:' + MIXED_ID):
+                apply(output, PROFILE_V4)
+
+    def test_an_amendment_must_follow_its_target_in_the_same_file(self):
+        data = json.loads(DATA.read_text())
+        amend = next(c for c in data['corrections'] if c['id'] == MIXED_XIAOHE_ID)
+        others = [c for c in data['corrections'] if c['id'] != MIXED_XIAOHE_ID]
+        first_index = next(i for i, c in enumerate(others) if c['id'] == MIXED_ID)
+        cases = {'before': others[:first_index] + [amend] + others[first_index:],
+                 'unknown': others + [dict(amend, amends='no-such-correction')],
+                 'other-file': others + [dict(amend, file='wanxiang.schema.yaml')],
+                 'other-profiles': others + [dict(amend, profiles=['wanxiang-ios-arm64-rime1161-v2'])],
+                 'twice': others + [amend, dict(amend, id='second')]}
+        for name, corrections in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp, \
+                    patch('recipe_corrections.json.loads', return_value=dict(data, corrections=corrections)):
+                with self.assertRaisesRegex(ValueError, 'recipe-correction-amends:'):
+                    apply(Path(tmp), PROFILE_V4)
 
     def test_profile_scoped_corrections_must_apply_in_their_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
