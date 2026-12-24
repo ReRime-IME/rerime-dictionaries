@@ -12,6 +12,7 @@ from pathlib import Path
 from contract import ROOT, SCHEMAS, PROFILE, PROFILES, ENGINE_SHA, canonical, file_sha, fingerprints, recipe_sha, validate_manifest
 
 STAMP=(2026,1,1,0,0,0)
+XCODE=json.loads((ROOT/'locks/engine.json').read_text())  # engine.py refuses any other Xcode.
 
 def zip_files(destination, files):
     with zipfile.ZipFile(destination,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as output:
@@ -74,7 +75,7 @@ def prepare(work, output, revision, adapter_revision, app_build):
     receipt=dict(format_version=1,compatibility_id=profile['id'],engine_archive_sha256=ENGINE_SHA,engine_version='1.16.1',
         adapter_revision=adapter_revision,recipe_sha256=recipe_sha(profile),
         upstream_revision=source['revision'],source_digest=source['source_digest'],qualified_os=['27.0'],
-        xcode_version='27.0',xcode_build='27A266a',deployment_calls=1,runtime_files=runtime,
+        xcode_version=XCODE['xcode'],xcode_build=XCODE['xcode_build'],deployment_calls=1,runtime_files=runtime,
         source_git_digest=source_git_digest,tool_digest=tool_digest,input_identity=input_identity)
     (root/'build-receipt.json').write_bytes(canonical(receipt))
     manifest=dict(format_version=4,payload_kind='precompiled-rime-v1',profile='mobile_wanxiang_full',package_revision=revision,
@@ -89,7 +90,7 @@ def prepare(work, output, revision, adapter_revision, app_build):
     zip_files(output/'runtime-unsigned.zip',{'payload/'+p:root/p for p in runtime_paths})
     for path in ['qualification.json','build-receipt.json','upstream-lock.json']:shutil.copyfile(root/path,output/path)
     (output/'build-environment.json').write_bytes(canonical(dict(format_version=1,image_version=os.environ.get('ImageVersion','local'),
-        xcode_version='27.0',xcode_build='27A266a',qualified_os=['27.0'],adapter_revision=adapter_revision)))
+        xcode_version=XCODE['xcode'],xcode_build=XCODE['xcode_build'],qualified_os=['27.0'],adapter_revision=adapter_revision)))
     print(json.dumps(dict(stage='packed-unsigned',release_id=release,profile=profile['id'],files=len(runtime_paths),source_sha256=manifest['source_archive_sha256'])),flush=True)
 
 def sign(output,key,key_id):

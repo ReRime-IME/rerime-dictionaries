@@ -42,6 +42,9 @@ bash scripts/build-local.sh --locked
 bash scripts/test-consumer.sh --no-deploy
 ```
 
+`scripts/local-release.py` wraps these steps, with its own temporary Simulator, and can
+publish: see [releasing from a Mac](docs/release-recovery.md#releasing-from-a-mac).
+
 Every build uses new work/output directories. To test reproducibility, repeat with
 new directories and compare manifest payloads, source archives and unsigned runtime
 archives at the same upstream and tool commits. Resource timestamps, ZIP entry times
