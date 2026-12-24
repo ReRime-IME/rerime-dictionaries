@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ops'))
-from release_watch import (tick, DAY, REPO, V1, V2, V4, PROFILES, RequestError, check_state,
+from release_watch import (tick, DAY, FAILING, NO_RUNNER_BACKOFF, REPO, V1, V2, V4, PROFILES, RequestError, check_state,
                            release_identity, producer_identity, run_title)
 
 
@@ -21,6 +21,17 @@ def done(release='42', producer=IDENTITY):
                         for profile in (V2, V4)}}
 
 
+def job(name, conclusion, runner_id=None, steps=0):
+    return dict(name=name, conclusion=conclusion, runner_id=runner_id, steps=[{}]*steps)
+
+
+# Job lists recorded from real runs of dictionary.yml (December 2026).
+SKIPPED=[job('build','skipped'),job('promote','skipped'),job('cleanup','skipped')]
+CHECK_DROPPED=[job('check','cancelled',0)]+SKIPPED  # 51666452977
+BUILD_DROPPED=[job('check','success',462,9),job('build','cancelled',0)]+SKIPPED[1:]  # 49611896412
+BUILD_TIMEOUT=[job('check','success',485,9),job('build','cancelled',486,13)]+SKIPPED[1:]  # 51485497040
+
+
 class FakeAPI:
     token = 'test-only'
     def __init__(self, expires=40*DAY, v2_expires=None, v4_expires=None, missing=(), release=42):
@@ -31,6 +42,8 @@ class FakeAPI:
         self.release=release
         self.runs=[]
         self.fail_post=None
+        self.jobs={}
+        self.fail_jobs=None
     def posts(self):
         return [call[2] for call in self.calls if call[1]=='POST']
     def run_for(self, request_id, profile, status='completed', conclusion='success'):
@@ -55,6 +68,9 @@ class FakeAPI:
             envelope=dict(payload_base64=base64.b64encode(json.dumps(payload).encode()).decode())
             return dict(content=base64.b64encode(json.dumps(envelope).encode()).decode()),None
         if '/runs?' in path:return {'workflow_runs':list(self.runs)},None
+        if path.endswith('/jobs?per_page=100'):
+            if self.fail_jobs: raise self.fail_jobs
+            return {'jobs':self.jobs.get(int(path.split('/')[-2]),[job('check','failure',7,3)])},None
         if '/actions/runs/' in path:
             return next(run for run in self.runs if str(run['id'])==path.rsplit('/',1)[1]),None
         raise AssertionError(path)
@@ -119,6 +135,68 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(tick(api,{},0,lambda:None),{'v1':'credential-required','v2':'waiting','v4':'waiting'})
         self.assertFalse(api.posts())
         with self.assertRaises(ValueError):release_identity(dict(id=1,draft=False,prerelease=True,published_at='date'))
+
+
+class NoRunnerTests(unittest.TestCase):
+    def finish(self, api, state, now, jobs, conclusion='failure'):
+        """Dispatches v1 at `now` and ends its run 900 seconds later."""
+        self.assertEqual(tick(api,state,now,lambda:None)['v1'],'dispatched')
+        run=api.run_for(state['pending']['request_id'],V1,conclusion=conclusion)
+        api.jobs[run['id']]=jobs
+        return tick(api,state,now+900,lambda:None)['v1']
+
+    def pending_v1(self):
+        state=done();state['completed_release']='41'
+        return FakeAPI(),state
+
+    def test_dropped_jobs_retry_without_limit_and_then_complete(self):
+        api,state=self.pending_v1();now=0
+        for jobs in [CHECK_DROPPED]*5+[BUILD_DROPPED]:
+            self.assertEqual(self.finish(api,state,now,jobs),'no-runner')
+            self.assertNotIn('blocked',state)
+            self.assertEqual(state['attempts'],0)
+            self.assertNotIn(tick(api,state,now+900+NO_RUNNER_BACKOFF-1,lambda:None)['v1'],('dispatched','blocked'))
+            now+=900+NO_RUNNER_BACKOFF
+        self.assertEqual(state['completed_release'],'41')
+        self.assertEqual(self.finish(api,state,now,[],'success'),'completed')
+        self.assertEqual(state['completed_release'],'42')
+        self.assertNotIn('no_runner_since',state)
+
+    def test_real_failures_still_block_after_three_and_shortages_do_not_count(self):
+        failed=[job('check','failure',7,5)]+SKIPPED
+        api,state=self.pending_v1();now=0
+        for jobs,conclusion,event in ((failed,'failure','failed'),(CHECK_DROPPED,'failure','no-runner'),
+                                      (BUILD_TIMEOUT,'cancelled','failed'),(CHECK_DROPPED,'failure','no-runner')):
+            self.assertEqual(self.finish(api,state,now,jobs,conclusion),event)
+            self.assertNotIn('blocked',state)
+            now+=7*3600
+        self.assertEqual(state['attempts'],2)
+        self.assertEqual(self.finish(api,state,now,failed),'failed')
+        self.assertEqual(state['blocked'],'workflow-failed')
+
+    def test_only_a_job_without_a_machine_counts_as_a_shortage(self):
+        for jobs,conclusion in ((BUILD_TIMEOUT,'cancelled'),(BUILD_TIMEOUT,'failure'),
+                                (CHECK_DROPPED,'cancelled'),  # Cancelled by a person while queued.
+                                (CHECK_DROPPED+[job('other','failure',7,2)],'failure'),
+                                (SKIPPED,'failure'),([],'failure')):
+            api,state=self.pending_v1()
+            self.assertEqual(self.finish(api,state,0,jobs,conclusion),'failed')
+            self.assertEqual(state['attempts'],1)
+
+    def test_job_list_error_keeps_the_run_pending(self):
+        api,state=self.pending_v1();api.fail_jobs=RequestError(502)
+        with self.assertRaises(RequestError):self.finish(api,state,0,CHECK_DROPPED)
+        self.assertIn('pending',state)
+        api.fail_jobs=None
+        self.assertEqual(tick(api,state,1800,lambda:None)['v1'],'no-runner')
+
+    def test_lasting_shortage_stays_visible_between_retries(self):
+        api,state=self.pending_v1()
+        self.finish(api,state,0,CHECK_DROPPED)
+        self.assertEqual(tick(api,state,1800,lambda:None)['v1'],'backoff')
+        self.finish(api,state,DAY,CHECK_DROPPED)
+        self.assertEqual(tick(api,state,DAY+1800,lambda:None)['v1'],'no-runner')
+        self.assertIn('no-runner',FAILING)
 
 
 class ProducerWatcherTests(unittest.TestCase):

@@ -29,7 +29,10 @@ PROFILES = (V1, V2, V4)
 SHORT = {V1: 'v1', V2: 'v2', V4: 'v4'}
 # Must render exactly like the run-name in .github/workflows/dictionary.yml.
 TITLE_SUFFIX = {V1: '', V2: ' v2', V4: ' v4'}
-FAILING = ('blocked', 'failed', 'credential-required', 'channel-missing', 'channel-error')
+FAILING = ('blocked', 'failed', 'no-runner', 'credential-required', 'channel-missing', 'channel-error')
+RUN_BACKOFF = 6 * 3600
+# GitHub gave a queued job no machine. Nothing ran, so the retry is sooner and unlimited.
+NO_RUNNER_BACKOFF = 3 * 3600
 
 
 def channel_url(profile):
@@ -223,6 +226,21 @@ def save(path, state):
     os.replace(temporary, path)
 
 
+def lacked_runner(api, run):
+    """True only when GitHub dropped a queued job because no hosted machine took it.
+    Such a job is `cancelled` with no runner and no steps, while the run is `failure`.
+    A person's cancellation ends the run as `cancelled`. A failed, timed-out or
+    interrupted job has a runner. Both of those keep counting as real attempts."""
+    if run['conclusion'] != 'failure':
+        return False
+    response, _ = api.request(f'repos/{REPO}/actions/runs/{run["id"]}/jobs?per_page=100')
+    jobs = response['jobs']
+    if any(job['conclusion'] not in ('success', 'skipped', 'cancelled') for job in jobs):
+        return False
+    dropped = [job for job in jobs if job['conclusion'] == 'cancelled']
+    return bool(dropped) and not any(job.get('runner_id') or job.get('steps') for job in dropped)
+
+
 def reconcile(api, slot, profile, now):
     pending = slot['pending']
     if pending.get('run_id'):
@@ -242,9 +260,16 @@ def reconcile(api, slot, profile, now):
         pending['run_id'] = run['id']
     if run['status'] != 'completed':
         return 'running'
+    no_runner = lacked_runner(api, run)  # Before any change: a request error retries next tick.
     slot['last_run_id'] = run['id']
     slot['last_conclusion'] = run['conclusion']
     slot.pop('pending')
+    if no_runner:
+        slot.setdefault('no_runner_since', now)
+        slot['attempts'] = max(0, slot.get('attempts', 0) - 1)  # Undo this dispatch's count.
+        slot['retry_after'] = now + NO_RUNNER_BACKOFF
+        return 'no-runner'
+    slot.pop('no_runner_since', None)
     if run['conclusion'] == 'success':
         if pending['operation'] == 'release':
             slot['completed_release'] = pending['release_id']
@@ -253,7 +278,7 @@ def reconcile(api, slot, profile, now):
         slot['attempts'] = 0
         slot['next_channel_check'] = 0
         return 'completed'
-    slot['retry_after'] = now + 6 * 3600
+    slot['retry_after'] = now + RUN_BACKOFF
     if slot.get('attempts', 0) >= 3:
         slot['blocked'] = 'workflow-failed'
     return 'failed'
@@ -360,7 +385,8 @@ def tick(api, state, now, persist):
             continue
         event = check_channel(api, slot, profile, now, persist)
         if event is None and now < slot.get('retry_after', 0):
-            event = 'backoff'
+            # A shortage that lasts a day stays visible between retries.
+            event = 'no-runner' if now - slot.get('no_runner_since', now) >= DAY else 'backoff'
         if event is None:
             operation = wanted_operation(state, slot, now)
             if operation:
