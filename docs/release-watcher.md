@@ -24,6 +24,13 @@ be added to this repository, workflow inputs, run names, artifacts or public log
   it is never assumed to mean failure to dispatch. An unresolved dispatch after
   24 hours blocks for operator review. Failed cloud runs retry after six hours,
   up to three attempts; blocked status and the systemd failure are visible privately.
+- A run that GitHub dropped because no hosted machine took a queued job is not a
+  failed attempt: nothing ran. It reports `no-runner`, retries after three hours and
+  never blocks. The watcher recognizes it from the run's job list: the run is
+  `failure`, and every `cancelled` job has no runner and no steps. A build that
+  failed, timed out or was cancelled by a person still counts. When the shortage
+  lasts a day, the profile keeps reporting `no-runner` between retries, so the
+  systemd failure stays visible until a run gets a machine.
 - Completion is recorded only after the matching cloud run succeeds. A no-op due
   to an older official Release is successful reconciliation, not a data downgrade.
 - A daily channel check requests `renew` within ten days of expiry. Cloud code
@@ -67,7 +74,7 @@ does not stop the others.
 - **Output.** Each run prints one redacted line such as
   `{"event":"tick","profiles":{"v1":"unchanged","v2":"unchanged","v4":"dispatched"},"run_ids":{...}}`.
   The service exits non-zero when any profile reports `blocked`, `failed`,
-  `credential-required`, `channel-missing` or `channel-error`. `waiting` means
+  `no-runner`, `credential-required`, `channel-missing` or `channel-error`. `waiting` means
   the profile has work queued behind another profile's dispatch.
 - **State compatibility.** `format_version` stays 1. v1 keeps its original
   top-level fields. v2 and v4 live in the `profiles` object, keyed by profile ID.
