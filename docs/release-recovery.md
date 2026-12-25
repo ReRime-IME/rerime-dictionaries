@@ -44,6 +44,31 @@ gh workflow run dictionary.yml --repo ReRime-IME/rerime-dictionaries --ref main 
 Recovery below applies per profile: a missing channel only blocks a fresh check
 when that same profile already has a published release.
 
+## Releasing from a Mac
+
+`scripts/local-release.py` runs the workflow's stages on a Mac, so a release does not
+wait for a hosted runner. Building all three profiles takes a few minutes.
+
+```sh
+python3 scripts/local-release.py --check   # What is due, and days until each channel expires.
+python3 scripts/local-release.py           # Check, build and test only.
+RERIME_SIGNING_KEY_FILE=/path/to/key python3 scripts/local-release.py --publish
+```
+
+- It needs the locked Xcode, the locked iOS Simulator runtime and a signed-in `gh`.
+  It creates its own Simulator and deletes it afterwards.
+- It takes v4, v2 and v1 in turn, or only the profiles named. Unchanged dictionaries are
+  not rebuilt; a release check more than a day after the last one renews the channel for
+  another 30 days. So one `--publish` run a month keeps every channel valid.
+- After publishing it starts `Dictionary mirrors`, which a local release does not trigger.
+- `--publish` refuses a checkout that is not a clean, current `main`, a key file that
+  others can read, and any cloud run that is still active: both paths take the next
+  shared package revision. The promotion step, its key check and its anonymous
+  download checks are the same as in the workflow.
+- Results stay in `.build/local/<time>-<profile>/`.
+- The watcher learns of a local release at its next successful cloud check, which then
+  finds nothing to build.
+
 ## Checks and expiry
 
 An unchanged input skips native compilation. The signed channel expires after
@@ -54,7 +79,7 @@ upstream period; it does not invalidate installed dictionaries. Server polling d
 not by itself update signed public metadata or claim a new dictionary release.
 
 All jobs use the standard public-repository `xcode-27` runner (public preview).
-The producer requires Xcode 27.0 (27A266a), arm64 and an existing iOS 27.0
+The producer requires Xcode 27.1 (27A9275), arm64 and an existing iOS 27.0
 iPhone from the explicit selector allowlist. An image
 change that removes this combination fails qualification; it does not silently
 approve another OS. Check/build jobs have read-only repository access. Only the

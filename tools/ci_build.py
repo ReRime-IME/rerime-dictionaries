@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Run the locally reproducible producer and record separate, non-identity metrics."""
+"""Run the locally reproducible producer and record separate, non-identity metrics.
+`main` is the hosted-runner entry; `scripts/local-release.py` calls `produce` directly."""
 import json,os,shutil,subprocess,time
 from pathlib import Path
 from contract import ROOT,build_profile,canonical
 
 def main():
     if os.environ.get('GITHUB_ACTIONS')!='true' or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted':raise ValueError('ci-wrapper-only')
+    produce()
+
+def produce():
     work=Path(os.environ['RERIME_BUILD_WORK']);output=Path(os.environ['RERIME_BUILD_OUTPUT'])
     if work.exists() or output.exists():raise ValueError('new-ci-directories-required')
     if shutil.disk_usage(ROOT).free<2*1024**3:raise ValueError('runner-disk-space')
