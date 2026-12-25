@@ -22,6 +22,9 @@ T9 = ROOT / 'recipe/wanxiang-v1/wanxiang_t9.schema.yaml'
 MIXED_RECIPE = ROOT / 'recipe/wanxiang-v1/wanxiang_mixedcode.schema.yaml'
 MIXED_ID = 'mixed-code-number-symbol-spellings'
 MIXED_XIAOHE_ID = 'mixed-code-xiaohe-spellings'
+SYMBOL_ID = 'symbol-code-punctuation'
+SYMBOLS = ROOT / 'recipe/wanxiang-v1/rerime_symbols.yaml'
+RECOGNIZER = ROOT / 'recipe/wanxiang-v1/rerime_symbol_recognizer.yaml'
 XIAOHE_RECIPE = ROOT / 'recipe/wanxiang-v1/wanxiang_xiaohe.schema.yaml'
 
 
@@ -104,7 +107,7 @@ class RecipeCorrectionsTests(unittest.TestCase):
         for profile, expected in [(PROFILE, ['tei-is-a-syllable']), (PROFILE_V2, ['tei-is-a-syllable', *t9_ids]),
                                   (PROFILE_V4, ['tei-is-a-syllable', *t9_ids, 'v4-deploys-xiaohe',
                                                'xiaohe-two-key-abbreviation', *PACK_IDS, MIXED_ID,
-                                               MIXED_XIAOHE_ID])]:
+                                               MIXED_XIAOHE_ID, SYMBOL_ID])]:
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
                 with patch('adapt.download', fake_download):
@@ -274,6 +277,50 @@ class RecipeCorrectionsTests(unittest.TestCase):
             with patch('recipe_corrections.json.loads', return_value=only), \
                     self.assertRaisesRegex(ValueError, 'recipe-correction-missing:' + MIXED_ID):
                 apply(output, PROFILE_V4)
+
+    def test_v4_recognizes_every_step_of_a_symbol_code_with_punctuation(self):
+        # Rime takes `-`, `.` or `?` into the input only while the recognizer matches, so each
+        # step of a code that already holds such a mark must be listed: v. on the way to v.a.
+        def punct(text):
+            return json.loads(re.search(r'  punct: (".*")\n', text).group(1))
+
+        def steps(prefix, text):
+            codes = [json.loads(f'"{c}"') for c in re.findall(r'^  "((?:[^"\\]|\\.)*)":', text, re.M)]
+            return {c[:end] for c in codes if c[0] == prefix for end in range(2, len(c) + 1)
+                    if re.search('[-.?]', c[:end])}
+        before = RECOGNIZER.read_bytes()
+        wanted = steps('v', SYMBOLS.read_text())
+        missing = {s for s in wanted if not re.fullmatch(punct(before.decode()), s)}
+        self.assertEqual(len(missing), 98)
+        self.assertLessEqual({'v-', 'v.', 'v?', 'vb.', 'v.a', 'v?e'}, missing)
+        for profile in (PROFILE, PROFILE_V2, PROFILE_V4):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                with patch('adapt.download', fake_download):
+                    build(work, 'a' * 40, profile)
+                adapted = work / 'adapted' / RECOGNIZER.name
+                if profile != PROFILE_V4:
+                    self.assertEqual(adapted.read_bytes(), before)
+                    continue
+                pattern = punct(adapted.read_text())
+                self.assertEqual({s for s in wanted if not re.fullmatch(pattern, s)}, set())
+                # Exactly the missing steps are added; the `abc` pattern is as it was.
+                added = pattern.removeprefix(punct(before.decode()).split(')|/')[0] + '|').split(')|/')[0]
+                self.assertEqual({'v' + s.replace('\\', '') for s in added.split('|')}, missing)
+                self.assertEqual(adapted.read_text().split('\n')[2:], before.decode().split('\n')[2:])
+                # A mark that starts no symbol code still pages or commits.
+                for text in ('v', 'va.', 'vx-', 'v.q', 'v-b', 'nv.', 'video.', 'n-', 'n.'):
+                    self.assertFalse(re.fullmatch(pattern, text), text)
+                # 小鹤 derives its table from the corrected pattern.
+                xiaohe = (work / 'adapted/rerime_xiaohe_symbols.yaml').read_text()
+                self.assertEqual({s for s in steps('V', xiaohe) if not re.fullmatch(punct(xiaohe), s)}, set())
+                only = json.loads(DATA.read_text())
+                only['corrections'] = [c for c in only['corrections'] if c['id'] == SYMBOL_ID]
+                once = adapted.read_bytes()
+                with patch('recipe_corrections.json.loads', return_value=only):
+                    apply(work / 'adapted', PROFILE_V4)
+                self.assertEqual(adapted.read_bytes(), once)
+        self.assertEqual(RECOGNIZER.read_bytes(), before)
 
     def test_an_amendment_must_follow_its_target_in_the_same_file(self):
         data = json.loads(DATA.read_text())

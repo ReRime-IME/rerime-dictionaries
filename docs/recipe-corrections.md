@@ -58,6 +58,8 @@ Current corrections:
   USB-C, `jiabaliu` +86). Before it, 344 of the 1,844 mixed entries could never be typed.
 - `mixed-code-xiaohe-spellings` (ReRime IME-783, v4 only) amends the correction above so the same
   prism also holds 小鹤双拼 spellings (`bvj` B站, `txuuj` T恤衫, `jmerui` 歼-20). See below.
+- `symbol-code-punctuation` (found in ReRime IME-836, v4 only) lets symbol codes with `-`, `.`
+  or `?` be typed key by key (`v.a` ȧ, `v-a` ā, `v?e` ẻ, `vb.` ḃ). See below.
 
 A correction may name `profiles`. It then applies only to builds of those profiles
 (the nine-key schema is not part of a v1 build, and only v4 lists the 小鹤 schema), and within them it must apply like
@@ -140,6 +142,25 @@ B站): mixed entries stay behind the Chinese candidates in both schemes, and ReR
 change in the first nine candidates of 1,388 common 全拼 inputs. The prism grows from 438,200 to
 about 629,000 bytes. The consumer types `jmerui` → 歼-20 in 小鹤 (`xh-mixed-word`).
 
+## Symbol codes with a mark
+
+Rime takes a mark into the input only while `recognizer/patterns/punct` matches the input so
+far. The pinned pattern lists finished codes, and it lacks 91 finished codes with `.` or `?`
+and 7 prefixes that are no code themselves (`v-`, `v.`, `v?`, `v-.`, `v?b`, `vU.`, `v--`). So
+107 of the 13,109 `v` codes in `rerime_symbols.yaml` stopped halfway: `-` turned the candidate
+page, and `.` or `?` committed. The correction adds those 98 alternatives and nothing else. In
+v4 the 小鹤 table takes its pattern from the corrected line, so `V.a` works too.
+
+The cost: after a lone `v` in 全拼 (`V` in 小鹤), and after the letters that take a dot (`vb`,
+`vd`, `vU` …), these marks continue the code instead of paging or committing. `v-a` could never
+be typed otherwise. After any other input they page or commit as before. The `/` twins (`/.a`)
+were always recognized.
+
+This is an engine-level fix. ReRime's keyboard sends only letters, nine-key digits and its
+editing keys to Rime; a number or symbol key commits the composition and inserts the mark
+itself (`dispatchDirectInputKey`), so on the keyboard these codes, and the side effect above,
+are out of reach, and the symbols are picked in the Space symbol browser.
+
 ## Verification
 
 - `tests/test_recipe_corrections.py` covers:
@@ -154,6 +175,8 @@ about 629,000 bytes. The consumer types `jmerui` → 歼-20 in 小鹤 (`xh-mixed
   - the mixed-code algebra of v4 builds: upstream's number and symbol rules (IME-751), and
     with the 小鹤 amendment exactly the 全拼 spellings plus the 小鹤 ones on sample codes
     (IME-783); an amendment must follow its target in the same file and profiles;
+  - the symbol code pattern of v4 builds: every step of every code with a mark is recognized,
+    exactly the 98 missing alternatives are added, in 全拼 and 小鹤;
   - repeat application is idempotent;
   - a reworded or missing rule stops the build;
   - only the one rule line changes.

@@ -118,7 +118,8 @@ Rejected:
 
 - `symbols:` holds every `/` entry of `rerime_symbols.yaml` unchanged, and every `v` entry
   with `v` replaced by `V`;
-- `patterns/punct` is the recognizer pattern of `rerime_symbol_recognizer.yaml`, also with
+- `patterns/punct` is the recognizer pattern of `rerime_symbol_recognizer.yaml`, after its
+  [correction for codes with a mark](recipe-corrections.md#symbol-codes-with-a-mark), also with
   `v` replaced by `V`.
 
 The 全拼 `abc` pattern is not copied, because it only exists to let non-code `v` input
