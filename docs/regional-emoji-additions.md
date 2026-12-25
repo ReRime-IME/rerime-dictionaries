@@ -22,9 +22,10 @@ remains separate from candidate/commit correctness.
 
 ## Cadence and compatibility
 
-The [release watcher](release-watcher.md) checks official upstream Releases daily
-using conditional requests; ordinary commits, drafts and prereleases do not trigger
-a dictionary update. Workflow dispatch is the only cloud build/publication entry.
+A maintainer publishes by hand, normally [from a Mac](release-recovery.md#releasing-from-a-mac).
+Each run checks the latest official upstream Release; ordinary commits, drafts and
+prereleases do not trigger a dictionary update. Workflow dispatch is the only cloud
+build/publication entry.
 Signed-channel renewal is separate from upstream data updates.
 
 Apps show a delayed-check advisory after 72 hours without a newer upstream check.

@@ -11,7 +11,7 @@ before activating the update. The keyboard operates offline.
 ## Build contract
 
 The first compatibility profile is `wanxiang-ios-arm64-rime1161-v1`: the pinned
-LibrimeKit-iOS v0.1.0 engine (Rime 1.16.1), arm64, Xcode 27.0 build 27A266a and iOS
+LibrimeKit-iOS v0.1.0 engine (Rime 1.16.1), arm64, Xcode 27.1 build 27A9275 and iOS
 27.0 Simulator glyph qualification. A different OS or engine requires new evidence
 and explicit client compatibility support. Fixed filenames and schemas live in
 `contract/`; exact engine and recipe identities live in `locks/`.
@@ -64,13 +64,13 @@ glyph qualification and build receipts. Only after complete anonymous download
 verification may a signed channel point at the new release. Failed builds retain the
 previous channel. `continuation` in `locks/release.json` records the package revision
 and per-profile channel sequences reached before this repository, so a first channel
-here continues above what installed Apps already accept. A watcher checks official
-upstream Releases daily and dispatches
-the `Public dictionaries` workflow only when needed; manual dispatch remains
-available. The producer resolves official upstream Releases to exact commits and
-never rolls back to an older or diverged release. Channel renewal near expiry keeps
+here continues above what installed Apps already accept. Since 2026-12-24 a maintainer
+publishes from a Mac by hand with `scripts/local-release.py --publish`; nothing checks
+upstream or publishes on a schedule. The `Public dictionaries` workflow remains
+available by manual dispatch. The producer resolves official upstream Releases to exact commits and
+never rolls back to an older or diverged release. Channel renewal keeps
 the existing package and signing gates. See [publication and recovery](docs/release-recovery.md)
-and [watcher operations](docs/release-watcher.md). Published files are also copied to two
+and the disabled [release watcher](docs/release-watcher.md). Published files are also copied to two
 mirrors and old releases are pruned; see [mirrors and retention](docs/mirrors.md).
 
 Unchanged dictionary shards reuse qualified build results. Compatible Apps can use

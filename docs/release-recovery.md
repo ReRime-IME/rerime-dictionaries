@@ -1,28 +1,24 @@
 # Publication and recovery
 
-`Public dictionaries` accepts explicit workflow dispatches. The private watcher
-checks official upstream Releases daily and dispatches only a newly observed
-Release, a bounded retry, or signed-channel renewal near expiry. GitHub cron and
-automatic producer-push triggers are disabled. See [watcher operations](release-watcher.md)
-for private service inspection, credential renewal and recovery.
+Since 2026-12-24 a maintainer publishes by hand [from a Mac](#releasing-from-a-mac).
+Nothing checks upstream, publishes or renews a channel on a schedule, so run
+`--publish` at least once a month. `Public dictionaries` still accepts explicit workflow
+dispatches as a fallback; GitHub cron and producer-push triggers are disabled. The
+[release watcher](release-watcher.md) that used to dispatch it is disabled.
 
 ## Compatibility profiles
 
 The `profile` input selects `wanxiang-ios-arm64-rime1161-v1` (the default),
-`wanxiang-ios-arm64-rime1161-v2` or `wanxiang-ios-arm64-rime1161-v4` (小鹤双拼). The
-watcher releases and renews v1, v2 and v4, one dispatch at a time
-([watcher operations](release-watcher.md#compatibility-profiles)). Until the watcher host
-runs the three-profile code, v4 still needs a manual release after each upstream update
-and a manual renewal within 30 days of signing. Each profile
+`wanxiang-ios-arm64-rime1161-v2` or `wanxiang-ios-arm64-rime1161-v4` (adds 小鹤双拼). A
+local release takes all three in turn; a workflow dispatch takes one. Each profile
 has its own signed channel file (`channels/<profile>.json`), input identity (its
 recipe lock), App build floor and workflow concurrency group. Package revisions are
 shared across profiles: each run's check job takes the next free revision, so two
 profiles dispatched together can pick the same one. Promotions of different
 profiles are serialized, and a publisher never adopts a release whose body names
-another profile. The watcher never bootstraps a profile whose channel is missing.
-Manual v2 and v4 dispatches remain available for bootstrap and recovery.
+another profile. Manual v2 and v4 dispatches remain available for bootstrap and recovery.
 
-**Dispatch manual runs one profile at a time.** Start the next profile only after the
+**Dispatch workflow runs one profile at a time.** Start the next profile only after the
 previous run has finished. On 2026-11-09 (ReRime IME-567) v2 and v4 were dispatched
 seconds apart. Both checks picked revision 56, v2 published it, and v4's promotion
 stopped with `release-profile-conflict` before changing its channel. Recovery: dispatch
@@ -66,19 +62,20 @@ RERIME_SIGNING_KEY_FILE=/path/to/key python3 scripts/local-release.py --publish
   shared package revision. The promotion step, its key check and its anonymous
   download checks are the same as in the workflow.
 - Results stay in `.build/local/<time>-<profile>/`.
-- The watcher learns of a local release at its next successful cloud check, which then
-  finds nothing to build.
+- After an Xcode upgrade the build stops at its version check and publishes nothing.
+  Update `locks/engine.json`, build and test without `--publish`, and merge the change
+  before publishing again.
 
 ## Checks and expiry
 
 An unchanged input skips native compilation. The signed channel expires after
-30 days; the watcher requests renewal within ten days of expiry without rebuilding
-the existing package. Renewal preserves the last genuine upstream-check timestamp.
+30 days. A release check more than a day after the last one renews it without rebuilding
+the existing package. If it does expire, Apps receive no updates until the next publish;
+installed dictionaries keep working offline. Renewal preserves the last genuine upstream-check timestamp.
 Older clients may consequently show their 72-hour freshness advisory during a quiet
-upstream period; it does not invalidate installed dictionaries. Server polling does
-not by itself update signed public metadata or claim a new dictionary release.
+upstream period; it does not invalidate installed dictionaries.
 
-All jobs use the standard public-repository `xcode-27` runner (public preview).
+All workflow jobs use the standard public-repository `xcode-27` runner (public preview).
 The producer requires Xcode 27.1 (27A9275), arm64 and an existing iOS 27.0
 iPhone from the explicit selector allowlist. An image
 change that removes this combination fails qualification; it does not silently
@@ -115,5 +112,5 @@ an App trust update before using the new key; remote metadata cannot introduce a
 new trust root. Stop the workflow to pause future promotion while preserving all
 published assets and current client installations.
 
-A configured timer or HTTP dispatch response is not proof of completion. Record
-the correlated successful cloud run and server reconciliation separately.
+An accepted workflow dispatch is not proof of completion. Confirm the matching run
+succeeded and that the channel names the new release.
