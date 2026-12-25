@@ -46,6 +46,8 @@ XIAOHE_CASES=[('xh-nihao','wanxiang_xiaohe','nihc','你好','simplified','keys',
   ('xh-initial-mid-input','wanxiang_xiaohe','jbttmqi','今天天气','simplified','keys','-'),
   ('xh-zh-is-v','wanxiang_xiaohe','vi','知','simplified','keys','zhi'),
   ('xh-symbol-shift-v','wanxiang_xiaohe','Vjt','→','simplified','keys','-'),
+  # A code with a mark: each step must be recognized (correction symbol-code-punctuation).
+  ('xh-symbol-mark','wanxiang_xiaohe','V.a','ȧ','simplified','keys','-'),
   ('xh-symbol-slash','wanxiang_xiaohe','/jt','→','simplified','keys','-'),
   ('xh-traditional','wanxiang_xiaohe','vsgo','中國','traditional','keys','zhong guo'),
   # IME-783: the mixed-code prism also carries 小鹤 spellings (歼 jm, 二 er, 十 ui).
