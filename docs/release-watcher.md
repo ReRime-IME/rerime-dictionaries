@@ -1,5 +1,12 @@
 # Private official-release watcher
 
+> **Disabled since 2026-12-24.** GitHub rarely assigned a hosted runner to the runs it
+> dispatched, so dictionaries are now published by hand
+> [from a Mac](release-recovery.md#releasing-from-a-mac). The timer is stopped and
+> disabled; the installed code, state and credentials remain. This page describes how the
+> watcher works when enabled. Do not enable it alongside manual releases without deciding
+> which one publishes: both take the next shared package revision.
+
 The server performs outbound GitHub API requests. GitHub-hosted standard macOS
 runners retain the existing native build, consumer validation and protected signing
 key. Host addresses, login accounts, credentials and deployment receipts must never

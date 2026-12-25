@@ -32,7 +32,7 @@ inherits them.
   recipe refresh, and the check above catches that.
 - `recipe-corrections-receipt.json` (data hash, corrected file hashes) goes into the
   corresponding-source archive. The tool and data change the producer tool digest,
-  so the Release watcher builds and publishes a new package revision.
+  so the next release run builds and publishes a new package revision.
 
 Current corrections:
 
