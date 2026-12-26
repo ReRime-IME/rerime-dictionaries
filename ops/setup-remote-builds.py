@@ -70,6 +70,14 @@ def store(token,app):
     run('gh','secret','set','CODEMAGIC_TOKEN','--env',ENVIRONMENT,'--repo',REPO,data=token)
     run('gh','variable','set','CODEMAGIC_APP_ID','--env',ENVIRONMENT,'--repo',REPO,'--body',app)
 
+def require_stored():
+    try:
+        secrets=[item['name'] for item in gh(f'environments/{ENVIRONMENT}/secrets')['secrets']]
+        variables=[item['name'] for item in gh(f'environments/{ENVIRONMENT}/variables')['variables']]
+    except SetupError:secrets=variables=[]
+    if 'CODEMAGIC_TOKEN' not in secrets or 'CODEMAGIC_APP_ID' not in variables:
+        raise SetupError('GitHub holds no token yet; run this without --keep-token')
+
 def trial(minutes=175):
     if any(gh(f'actions/workflows/dictionary.yml/runs?status={status}')['total_count'] for status in ('in_progress','queued')):
         raise SetupError('another dictionary run is active; run this again when it has finished')
@@ -104,6 +112,7 @@ def scheduler(host,commit):
 def main():
     parser=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--server',help='SSH name or user@host of the scheduler; asked for when absent')
+    parser.add_argument('--keep-token',action='store_true',help='use the token that GitHub already holds; steps 1 and 2 are left out')
     parser.add_argument('--skip-trial',action='store_true',help='when an earlier trial has already passed')
     parser.add_argument('--skip-server',action='store_true')
     args=parser.parse_args()
@@ -112,11 +121,13 @@ def main():
     commit=main_commit()
     server=None if args.skip_server else args.server or input('SSH name of the server (as in "ssh NAME"): ').strip()
     if not args.skip_server and not server:raise SetupError('no server given; use --skip-server to leave it out')
-    token=getpass.getpass('Codemagic API token (hidden): ').strip()
-    if not re.fullmatch(r'[\x21-\x7e]{16,512}',token):raise SetupError('that does not look like a token')
-    app=codemagic_app(token)
-    check_configuration(token,app,run('git','show',f'{commit}:codemagic.yaml',binary=True))
-    store(token,app);print('GitHub now holds the token and the app ID.')
+    if args.keep_token:require_stored()
+    else:
+        token=getpass.getpass('Codemagic API token (hidden): ').strip()
+        if not re.fullmatch(r'[\x21-\x7e]{16,512}',token):raise SetupError('that does not look like a token')
+        app=codemagic_app(token)
+        check_configuration(token,app,run('git','show',f'{commit}:codemagic.yaml',binary=True))
+        store(token,app);print('GitHub now holds the token and the app ID.')
     if not args.skip_trial:trial()
     if server:scheduler(server,commit)
     print('Done. Dictionaries are built remotely, once a month.' if server else 'Done, except for the server.')

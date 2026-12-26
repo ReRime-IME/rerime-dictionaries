@@ -20,5 +20,6 @@ workflows:
           git checkout --detach "$RERIME_TOOL_COMMIT"
       - name: Build, qualify and test
         script: python3 ci/codemagic_build.py
+    # A zip on purpose: Codemagic lists other file types only inside a bundle that it names itself.
     artifacts:
-      - dictionary-output.tar
+      - dictionary-output.zip

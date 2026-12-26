@@ -5,12 +5,12 @@ The build job of `.github/workflows/dictionary.yml` calls this on Linux. Codemag
 gets the public check plan. Its result is untrusted input: `tools/promote.py` validates every
 file before the signing key is used. Nothing here prints the token or a response body.
 """
-import argparse,base64,gzip,json,os,re,signal,sys,tarfile,time,urllib.error,urllib.parse,urllib.request
+import argparse,base64,gzip,json,os,re,signal,stat,sys,time,urllib.error,urllib.parse,urllib.request,zipfile,zlib
 from pathlib import Path
 
 API='https://codemagic.io/api/v3/'
 WORKFLOW='dictionary'  # The key under `workflows:` in codemagic.yaml.
-ARTIFACT='dictionary-output.tar'
+ARTIFACT='dictionary-output.zip'  # Codemagic lists a .zip under its own name; a .tar would vanish into its bundle.
 RUNNING={'initializing','queued','waiting','preparing','fetching','testing','building','publishing','finishing'}
 ENDED={'finished','failed','canceled','timeout','skipped'}
 MAX_ARTIFACT=768*1024*1024
@@ -92,15 +92,18 @@ def download(token,build,destination):
 def unpack(archive,output):
     """Plain files in one flat directory; anything else is refused."""
     output.mkdir(parents=True,exist_ok=False);seen=set();total=0
-    with tarfile.open(archive,'r:') as source:
-        for item in source:
-            total+=item.size
-            if not item.isreg() or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{0,127}',item.name) or item.name.lower() in seen:
-                raise CodemagicError('artifact-entry')
-            seen.add(item.name.lower())
-            if len(seen)>MAX_FILES or total>MAX_ARTIFACT:raise CodemagicError('artifact-bounds')
-            with source.extractfile(item) as content,open(output/item.name,'xb') as target:
-                while chunk:=content.read(1024*1024):target.write(chunk)
+    try:
+        with zipfile.ZipFile(archive) as source:
+            for item in source.infolist():
+                total+=item.file_size;kind=stat.S_IFMT(item.external_attr>>16)
+                if kind not in (0,stat.S_IFREG) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{0,127}',item.filename) or item.filename.lower() in seen:
+                    raise CodemagicError('artifact-entry')
+                seen.add(item.filename.lower())
+                if len(seen)>MAX_FILES or total>MAX_ARTIFACT:raise CodemagicError('artifact-bounds')
+                # Never yields more than file_size, and checks the CRC at the end.
+                with source.open(item) as content,open(output/item.filename,'xb') as target:
+                    while chunk:=content.read(1024*1024):target.write(chunk)
+    except (zipfile.BadZipFile,zlib.error,EOFError,NotImplementedError,RuntimeError):raise CodemagicError('artifact-format') from None
     if not seen:raise CodemagicError('artifact-empty')
 
 def build(token,app,branch,plan,output,seconds):
@@ -115,7 +118,7 @@ def build(token,app,branch,plan,output,seconds):
         except CodemagicError:pass
         raise
     if value['status']!='finished':raise CodemagicError('build-'+value['status'])
-    archive=output.with_suffix('.tar');download(token,value,archive);unpack(archive,output);archive.unlink()
+    archive=output.with_suffix('.zip');download(token,value,archive);unpack(archive,output);archive.unlink()
     print(json.dumps(dict(stage='codemagic-downloaded',files=len(list(output.iterdir())))),flush=True)
 
 def stop(*_):raise CodemagicError('cancelled')
