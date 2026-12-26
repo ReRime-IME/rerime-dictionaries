@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Private outbound-only watcher. Never prints config, tokens or HTTP bodies."""
+"""Private outbound-only scheduler: one dictionary update a month, and channel renewals.
+
+It only asks GitHub to run the workflow. Nothing is compiled here. Never prints config,
+tokens or HTTP bodies."""
 import argparse
 import base64
 import fcntl
-import hashlib
 import json
 import os
 import re
 import time
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import urllib.error
 import urllib.request
 import uuid
@@ -29,8 +31,17 @@ PROFILES = (V1, V2, V4)
 SHORT = {V1: 'v1', V2: 'v2', V4: 'v4'}
 # Must render exactly like the run-name in .github/workflows/dictionary.yml.
 TITLE_SUFFIX = {V1: '', V2: ' v2', V4: ' v4'}
-FAILING = ('blocked', 'failed', 'no-runner', 'credential-required', 'channel-missing', 'channel-error')
+FAILING = ('blocked', 'failed', 'gave-up', 'no-runner', 'credential-required', 'channel-missing', 'channel-error')
 RUN_BACKOFF = 6 * 3600
+MAX_ATTEMPTS = 3
+# The month's update starts on its second Saturday (UTC). Earlier months are never due, so
+# an empty state file starts nothing by itself.
+FIRST_PERIOD = '2027-01'
+# Upstream often fixes a release within days: take the newest one that has settled.
+SETTLED = 7 * DAY
+RENEW_WITHIN = 10 * DAY
+# A channel this close to its expiry is renewed before a new build is tried.
+RENEW_FIRST = 3 * DAY
 # GitHub gave a queued job no machine. Nothing ran, so the retry is sooner and unlimited.
 NO_RUNNER_BACKOFF = 3 * 3600
 
@@ -188,23 +199,28 @@ def release_identity(value):
     return str(value['id'])
 
 
-def producer_identity(tree):
-    """Scheduling hint only; cloud verification binds actual bytes and signatures."""
-    if tree.get('truncated') is not False or not isinstance(tree.get('tree'), list):
-        raise ValueError('producer-tree')
-    selected = []
-    for item in tree['tree']:
-        path = item.get('path', '')
-        if not path.startswith(('tools/', 'recipe/', 'locks/', 'contract/', 'scripts/', 'keys/', '.github/workflows/')):
+def period(now):
+    """The month whose update is current: 'YYYY-MM', changing on each second Saturday."""
+    today = datetime.fromtimestamp(now, timezone.utc).date()
+    first = today.replace(day=1)
+    second_saturday = first + timedelta(days=(5 - first.weekday()) % 7 + 7)
+    if today < second_saturday:
+        first = (first - timedelta(days=1)).replace(day=1)
+    return first.strftime('%Y-%m')
+
+
+def settled_release(releases, now):
+    """The newest official release that is at least a week old."""
+    ready = []
+    for value in releases:
+        if value.get('draft') is not False or value.get('prerelease') is not False or not value.get('published_at'):
             continue
-        if item.get('type') == 'tree':
-            continue
-        if item.get('type') != 'blob' or not re.fullmatch('[0-9a-f]{40}', item.get('sha', '')):
-            raise ValueError('producer-entry')
-        selected.append((path, item['sha']))
-    if not selected or len(selected) != len({path for path, _ in selected}):
-        raise ValueError('producer-inputs')
-    return hashlib.sha256(json.dumps(sorted(selected), separators=(',', ':')).encode()).hexdigest()
+        published = datetime.fromisoformat(value['published_at'].replace('Z', '+00:00')).timestamp()
+        if published <= now - SETTLED:
+            ready.append((published, release_identity(value)))
+    if not ready:
+        raise ValueError('no-settled-release')
+    return max(ready)[1]
 
 
 def channel_expiry(value):
@@ -273,41 +289,28 @@ def reconcile(api, slot, profile, now):
     if run['conclusion'] == 'success':
         if pending['operation'] == 'release':
             slot['completed_release'] = pending['release_id']
-        if pending.get('producer_identity'):
-            slot['completed_producer'] = pending['producer_identity']
+            slot['completed_period'] = pending.get('period')
         slot['attempts'] = 0
         slot['next_channel_check'] = 0
         return 'completed'
     slot['retry_after'] = now + RUN_BACKOFF
-    if slot.get('attempts', 0) >= 3:
-        slot['blocked'] = 'workflow-failed'
+    if slot.get('attempts', 0) >= MAX_ATTEMPTS:
+        if pending['operation'] == 'release':
+            # Wait for next month or a manual release. Renewals must go on.
+            slot['gave_up_period'] = pending.get('period')
+            slot['attempts'] = 0
+        else:
+            slot['blocked'] = 'workflow-failed'
     return 'failed'
 
 
-def observe_shared(api, state, slots, now, persist):
-    """One upstream-release and one producer-tree read per day, shared by all profiles."""
-    if now >= state.get('next_release_check', 0):
-        value, etag = api.request(f'repos/{UPSTREAM}/releases/latest', etag=state.get('release_etag'))
-        if value is not None:
-            identity = release_identity(value)
-            if identity != state.get('observed_release'):
-                for slot in slots.values():
-                    slot['attempts'] = 0
-            state['observed_release'] = identity
-            state['release_etag'] = etag
-        state['next_release_check'] = now + DAY
-        persist()
-    if now >= state.get('next_producer_check', 0):
-        tree, etag = api.request(f'repos/{REPO}/git/trees/main?recursive=1', etag=state.get('producer_etag'))
-        if tree is not None:
-            identity = producer_identity(tree)
-            if identity != state.get('observed_producer'):
-                for slot in slots.values():
-                    slot['attempts'] = 0
-            state['observed_producer'] = identity
-            state['producer_etag'] = etag
-        state['next_producer_check'] = now + DAY
-        persist()
+def monthly_release(api, state, now):
+    """Chosen once a month, so every profile is built from the same upstream release."""
+    chosen = state.get('monthly_release', {})
+    if chosen.get('period') != period(now):
+        releases, _ = api.request(f'repos/{UPSTREAM}/releases?per_page=20')
+        chosen = state['monthly_release'] = dict(period=period(now), release_id=settled_release(releases, now))
+    return chosen['release_id']
 
 
 def check_channel(api, slot, profile, now, persist):
@@ -331,21 +334,24 @@ def check_channel(api, slot, profile, now, persist):
     return 'channel-missing' if slot.get('channel_missing') else None
 
 
-def wanted_operation(state, slot, now):
-    if state.get('observed_release') and (state['observed_release'] != slot.get('completed_release') or
-            state.get('observed_producer') != slot.get('completed_producer')):
-        return 'release'
-    if slot['expires_at'] - now <= 10 * DAY:
+def wanted_operation(slot, now):
+    remaining = slot['expires_at'] - now
+    if remaining <= RENEW_FIRST:
         return 'renew'
-    return None
+    current = period(now)
+    if current >= FIRST_PERIOD and current not in (slot.get('completed_period'), slot.get('gave_up_period')):
+        return 'release'
+    return 'renew' if remaining <= RENEW_WITHIN else None
 
 
 def dispatch(api, state, slot, profile, operation, now, persist):
-    pending = dict(operation=operation, release_id=state['observed_release'] if operation == 'release' else '',
-                   request_id=uuid.uuid4().hex, created_at=now,
-                   producer_identity=state.get('observed_producer'))
+    release_id = monthly_release(api, state, now) if operation == 'release' else ''
+    pending = dict(operation=operation, release_id=release_id, period=period(now),
+                   request_id=uuid.uuid4().hex, created_at=now)
     slot['pending'] = pending
-    slot['attempts'] = slot.get('attempts', 0) + 1
+    series = f'{operation} {period(now)}'  # Failures of an earlier month or operation do not count.
+    slot['attempts'] = (slot.get('attempts', 0) if slot.get('attempts_for') == series else 0) + 1
+    slot['attempts_for'] = series
     persist()  # A crash or ambiguous POST must reconcile; never blindly resend.
     inputs = {key: pending[key] for key in ('operation', 'release_id', 'request_id')}
     if profile != V1:
@@ -377,7 +383,6 @@ def tick(api, state, now, persist):
         return results
     if len(results) == len(PROFILES):
         return results
-    observe_shared(api, state, slots, now, persist)
     wanted = []
     for profile in PROFILES:
         slot = slots[profile]
@@ -388,12 +393,12 @@ def tick(api, state, now, persist):
             # A shortage that lasts a day stays visible between retries.
             event = 'no-runner' if now - slot.get('no_runner_since', now) >= DAY else 'backoff'
         if event is None:
-            operation = wanted_operation(state, slot, now)
+            operation = wanted_operation(slot, now)
             if operation:
                 wanted.append((profile, operation))
                 event = 'waiting'
             else:
-                event = 'unchanged'
+                event = 'gave-up' if slot.get('gave_up_period') == period(now) else 'unchanged'
         results[SHORT[profile]] = event
     if wanted:
         profile, operation = wanted[0]
@@ -411,7 +416,7 @@ def main():
     args = parser.parse_args()
     if args.probe:
         api = GitHub()
-        value, _ = api.request(f'repos/{UPSTREAM}/releases/latest')
+        releases, _ = api.request(f'repos/{UPSTREAM}/releases?per_page=20')
         days = {}
         for profile in PROFILES:
             try:
@@ -421,7 +426,7 @@ def main():
                 if error.status != 404:
                     raise
                 days[SHORT[profile]] = None  # Channel file missing for this profile.
-        print(json.dumps(dict(event='probe-ok', release_id=release_identity(value),
+        print(json.dumps(dict(event='probe-ok', release_id=settled_release(releases, int(time.time())),
                               channel_days_remaining=days)))
         return
     args.state.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

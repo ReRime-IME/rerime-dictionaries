@@ -1,0 +1,24 @@
+# The native build on a Codemagic Mac. It has no `triggering` section: only the build job of
+# .github/workflows/dictionary.yml starts it, through ci/codemagic.py. It holds no secret.
+workflows:
+  dictionary:
+    name: Dictionary build
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 27.1 # tools/engine.py refuses any build but the one in locks/engine.json.
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/.build/engine
+        - $CM_BUILD_DIR/.build/qualification-cache
+    scripts:
+      - name: Check out the planned commit
+        script: |
+          set -eu
+          printf '%s' "$RERIME_TOOL_COMMIT" | grep -Eqx '[0-9a-f]{40}'
+          git cat-file -e "$RERIME_TOOL_COMMIT^{commit}" 2>/dev/null || git fetch --depth=1 origin "$RERIME_TOOL_COMMIT"
+          git checkout --detach "$RERIME_TOOL_COMMIT"
+      - name: Build, qualify and test
+        script: python3 ci/codemagic_build.py
+    artifacts:
+      - dictionary-output.tar

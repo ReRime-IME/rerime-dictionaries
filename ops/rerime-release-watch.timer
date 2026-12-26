@@ -1,5 +1,5 @@
 [Unit]
-Description=Reconcile ReRime dispatches; poll official releases daily
+Description=Start the monthly ReRime dictionary update and follow its runs
 
 [Timer]
 OnBootSec=5min

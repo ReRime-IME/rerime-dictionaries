@@ -122,15 +122,19 @@ def check(output,operation="release",release_id=None,profile=None):
     selected=build_profile(profile);profile=selected['id']
     now=int(time.time());public_policy=policy()
     old=previous(output,public_policy,now,profile)
-    if operation not in ('release','renew'):raise ValueError('operation')
+    if operation not in ('release','renew','trial'):raise ValueError('operation')
     if operation=='renew':
         if release_id:raise ValueError('renew-release-id')
         if old is None:raise ValueError('renew-without-channel')
         return maintenance(output,old,now,public_policy,'renew',None,profile=profile)
-    release=resolve_release(release_id)
-    revision=release['revision']
+    if operation=='trial':
+        # Rebuild what is already published, to compare a build machine. Never promoted.
+        if release_id or old is None:raise ValueError('trial-input')
+        release=None;revision=old['manifest']['upstream_revision']
+    else:
+        release=resolve_release(release_id);revision=release['revision']
     tools_digest=sha(canonical(relevant_tools()))
-    if old:
+    if old and release:
         relation=release_relation(old['manifest']['upstream_revision'],revision)
         if relation in ('behind','diverged'):
             # Never roll dictionaries back. A producer migration may rebuild the
@@ -157,9 +161,9 @@ def check(output,operation="release",release_id=None,profile=None):
     # never collide; each profile's own revisions remain strictly increasing.
     revisions=[int(match.group(1)) for release in releases if (match:=re.fullmatch(r'wanxiang-precompiled-([1-9][0-9]*)-[0-9a-f]{12}',release['tag_name']))]
     next_revision=max([0,*revisions,old['channel']['package_revision'] if old else 0,continuation(public_policy,profile)[0]])+1
-    mode=decide(identity,old,now)
+    mode='build' if operation=='trial' else decide(identity,old,now)
     plan=dict(format_version=1,mode=mode,checked_at=now,upstream_checked_at=now,upstream_release=release,
-        operation="release",upstream_revision=revision,source_files=sources,
+        operation=operation,upstream_revision=revision,source_files=sources,
         source_git_digest=source_digest,tool_digest=tools_digest,input_identity=identity,
         tool_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
         package_revision=next_revision if mode=='build' else old['channel']['package_revision'],
@@ -209,7 +213,7 @@ def verify_source(plan_path,work):
 if __name__=='__main__':
     parser=argparse.ArgumentParser();sub=parser.add_subparsers(dest='command',required=True)
     p=sub.add_parser('check');p.add_argument('--output',type=Path,required=True)
-    p.add_argument('--operation',choices=['release','renew'],default='release');p.add_argument('--release-id')
+    p.add_argument('--operation',choices=['release','renew','trial'],default='release');p.add_argument('--release-id')
     p.add_argument('--profile',choices=sorted(PROFILES),help='defaults to RERIME_PROFILE, then v1')
     p=sub.add_parser('verify-source');p.add_argument('--plan',type=Path,required=True);p.add_argument('--work',type=Path,required=True)
     args=parser.parse_args()
