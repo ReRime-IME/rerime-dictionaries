@@ -1,5 +1,5 @@
 """The hand-over between the GitHub job and the Codemagic Mac, without either service."""
-import importlib.util,io,json,os,re,subprocess,sys,tarfile,tempfile,unittest
+import importlib.util,io,json,os,re,stat,subprocess,sys,tempfile,unittest,zipfile
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
@@ -24,12 +24,11 @@ class RemoteBuildTests(unittest.TestCase):
         temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup);self.root=Path(temporary.name)
 
     def archive(self,entries):
-        path=self.root/'made.tar'
-        with tarfile.open(path,'w') as target:
+        path=self.root/'made.zip'
+        with zipfile.ZipFile(path,'w') as target:
             for name,data,kind in entries:
-                item=tarfile.TarInfo(name);item.size=len(data);item.type=kind
-                if kind!=tarfile.REGTYPE:item.size=0;item.linkname='/etc/passwd'
-                target.addfile(item,io.BytesIO(data))
+                item=zipfile.ZipInfo(name);item.external_attr=(kind|0o644)<<16
+                target.writestr(item,data)
         return path
 
     def test_plan_reaches_the_mac_without_the_previous_release(self):
@@ -66,20 +65,32 @@ class RemoteBuildTests(unittest.TestCase):
         self.assertFalse((self.root/'out').exists())
 
     def test_unpack_takes_only_flat_plain_files(self):
-        good=self.archive([('manifest-payload.json',b'{}',tarfile.REGTYPE),('consumer-a.log',b'x',tarfile.REGTYPE)])
+        good=self.archive([('manifest-payload.json',b'{}',stat.S_IFREG),('consumer-a.log',b'x',stat.S_IFREG)])
         codemagic.unpack(good,self.root/'good')
         self.assertEqual({path.name for path in (self.root/'good').iterdir()},{'manifest-payload.json','consumer-a.log'})
-        for number,entries in enumerate(([('../x',b'x',tarfile.REGTYPE)],[('/x',b'x',tarfile.REGTYPE)],[('a/b',b'x',tarfile.REGTYPE)],
-                [('.hidden',b'x',tarfile.REGTYPE)],[('link',b'',tarfile.SYMTYPE)],[('link',b'',tarfile.LNKTYPE)],[('dir',b'',tarfile.DIRTYPE)],
-                [('A',b'x',tarfile.REGTYPE),('a',b'x',tarfile.REGTYPE)],[(f'f{i}',b'x',tarfile.REGTYPE) for i in range(129)],[])):
+        for number,entries in enumerate(([('../x',b'x',stat.S_IFREG)],[('/x',b'x',stat.S_IFREG)],[('a/b',b'x',stat.S_IFREG)],
+                [('.hidden',b'x',stat.S_IFREG)],[('link',b'/etc/passwd',stat.S_IFLNK)],[('pipe',b'',stat.S_IFIFO)],[('dir/',b'',stat.S_IFDIR)],
+                [('A',b'x',stat.S_IFREG),('a',b'x',stat.S_IFREG)],[(f'f{i}',b'x',stat.S_IFREG) for i in range(129)],[])):
             with self.subTest(entries=entries[:2]),self.assertRaises(CodemagicError):codemagic.unpack(self.archive(entries),self.root/f'bad{number}')
+
+    def test_unpack_refuses_a_damaged_archive(self):
+        good=self.archive([('one.json',b'12345',stat.S_IFREG)]).read_bytes()
+        for number,data in enumerate((b'',b'not a zip',good.replace(b'12345',b'12346'),good[:-30])):
+            (self.root/'made.zip').write_bytes(data)
+            with self.subTest(number=number),self.assertRaisesRegex(CodemagicError,'artifact-format'):
+                codemagic.unpack(self.root/'made.zip',self.root/f'damaged{number}')
+
+    def test_artifact_has_the_name_codemagic_lists(self):
+        # Codemagic lists zip files by name and hides other types in a bundle that it names itself.
+        self.assertTrue(codemagic.ARTIFACT.endswith('.zip'))
+        self.assertIn(repr(codemagic.ARTIFACT),(ROOT/'ci/codemagic_build.py').read_text())
 
     def test_mac_side_pack_round_trips_and_refuses_links(self):
         source=self.root/'output';source.mkdir();(source/'one.json').write_text('1');(source/'two.zip').write_bytes(b'zip')
-        codemagic_build.pack(source,self.root/'x.tar');codemagic.unpack(self.root/'x.tar',self.root/'unpacked')
+        codemagic_build.pack(source,self.root/'x.zip');codemagic.unpack(self.root/'x.zip',self.root/'unpacked')
         self.assertEqual((self.root/'unpacked/two.zip').read_bytes(),b'zip')
         (source/'link').symlink_to('one.json')
-        with self.assertRaises(ValueError):codemagic_build.pack(source,self.root/'y.tar')
+        with self.assertRaises(ValueError):codemagic_build.pack(source,self.root/'y.zip')
 
     def test_token_goes_only_to_codemagic_and_only_over_https(self):
         seen=[]
@@ -128,6 +139,14 @@ class SetupTests(unittest.TestCase):
         self.assertIn('{"name": "main"}',[data for _,data in calls])
         with patch.object(setup,'run',lambda *args,**_:json.dumps(dict(branch_policies=[dict(name='*')])) if args[-1].endswith('policies') else ''):
             with self.assertRaisesRegex(setup.SetupError,'other branches'):setup.store('secret-token',APP)
+
+    def test_keep_token_needs_a_stored_token(self):
+        def gh(secrets,variables):
+            return lambda path:dict(secrets=[dict(name=name) for name in secrets]) if path.endswith('secrets') else dict(variables=[dict(name=name) for name in variables])
+        with patch.object(setup,'gh',gh(['CODEMAGIC_TOKEN'],['CODEMAGIC_APP_ID'])):setup.require_stored()
+        for stored in (gh([],['CODEMAGIC_APP_ID']),gh(['CODEMAGIC_TOKEN'],[])):
+            with patch.object(setup,'gh',stored),self.assertRaisesRegex(setup.SetupError,'no token yet'):setup.require_stored()
+        with patch.object(setup,'gh',side_effect=setup.SetupError('missing')),self.assertRaisesRegex(setup.SetupError,'no token yet'):setup.require_stored()
 
     def test_app_is_reused_or_added_to_the_personal_account(self):
         def api(existing):

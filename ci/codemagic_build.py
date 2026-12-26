@@ -4,7 +4,7 @@
 Decodes the public check plan, boots one qualified Simulator, runs the same producer and
 consumer tests as every other path, and packs the unsigned result for the GitHub job.
 """
-import base64,gzip,importlib.util,io,json,os,subprocess,sys,tarfile,tempfile
+import base64,gzip,importlib.util,io,json,os,subprocess,sys,tempfile,zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
@@ -26,10 +26,10 @@ def simulator():
     return device['udid']
 
 def pack(output,archive):
-    with tarfile.open(archive,'w') as target:
+    with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as target:
         for path in sorted(output.iterdir()):
             if path.is_symlink() or not path.is_file():raise ValueError('output-file')
-            target.add(path,arcname=path.name)
+            target.write(path,arcname=path.name)
 
 def main():
     # Only a disposable Codemagic machine: this must never start on someone's own Mac.
@@ -43,6 +43,6 @@ def main():
         RERIME_PACKAGE_REVISION=str(plan['package_revision']),RERIME_APP_BUILD=str(plan['minimum_app_build']),
         ImageVersion='codemagic-'+os.environ.get('CM_BUILD_ID','')[:24])
     from ci_build import produce
-    produce();pack(output,ROOT/'dictionary-output.tar')
+    produce();pack(output,ROOT/'dictionary-output.zip')
 
 if __name__=='__main__':main()

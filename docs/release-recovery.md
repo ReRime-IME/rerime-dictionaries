@@ -29,7 +29,8 @@ that key.
 - Cancelling the GitHub run also cancels the Codemagic build.
 
 **Set up, or replace the token.** The script asks for the token, stores it, runs a trial and
-turns the scheduler on. It can be repeated; `--skip-server` and `--skip-trial` leave parts out.
+turns the scheduler on. It can be repeated; `--keep-token` uses the stored token, and
+`--skip-server` and `--skip-trial` leave parts out.
 
 ```sh
 python3 ops/setup-remote-builds.py
