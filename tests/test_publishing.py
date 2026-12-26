@@ -68,10 +68,16 @@ class PublishingTests(unittest.TestCase):
         self.assertEqual(commit['parents'],['a'*40])
     def test_workflow_secret_and_cost_scope(self):
         value=(ROOT/'.github/workflows/dictionary.yml').read_text()
-        self.assertEqual(set(re.findall(r'runs-on: (\S+)',value)),{'xcode-27'})
+        jobs=dict(re.findall(r'^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:\n|\Z)',value.split('\njobs:\n')[1],re.M|re.S))
+        # Only the manual fallback waits for a GitHub Mac.
+        self.assertEqual({name:re.search(r'runs-on: (\S+)',body)[1] for name,body in jobs.items()},
+            dict.fromkeys(['check','build','promote','cleanup','report'],'ubuntu-latest')|{'build-github':'xcode-27'})
+        self.assertEqual({name:set(re.findall(r'secrets\.(\w+)',body)) for name,body in jobs.items() if 'secrets.' in body},
+            dict(build={'CODEMAGIC_TOKEN'},promote={'RERIME_SIGNING_KEY'}))
+        self.assertIn('environment: dictionary-build\n',jobs['build']);self.assertIn('environment: dictionary-release\n',jobs['promote'])
+        self.assertIn("inputs.operation != 'trial'",jobs['promote'])
         self.assertNotIn('pull_request_target',value)
         self.assertEqual(value.count('secrets.RERIME_SIGNING_KEY'),1)
-        self.assertNotIn('secrets.',value.split('  promote:')[0])
         self.assertEqual(value.count('contents: write'),1)
         self.assertTrue(all(len(ref)==40 for ref in re.findall(r'uses: [^@]+@(\S+)',value)))
         self.assertIn("  workflow_dispatch:",value)

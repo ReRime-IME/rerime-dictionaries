@@ -1,0 +1,21 @@
+name: Tests
+
+# Read-only checks on Linux, where the check and publish jobs run. No secret, no Mac.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: install -D -m 0755 tools/sign_openssl.py .build/bin/sign
+      - run: python3 -m unittest discover -s tests -v

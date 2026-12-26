@@ -42,8 +42,8 @@ bash scripts/build-local.sh --locked
 bash scripts/test-consumer.sh --no-deploy
 ```
 
-`scripts/local-release.py` wraps these steps, with its own temporary Simulator, and can
-publish: see [releasing from a Mac](docs/release-recovery.md#releasing-from-a-mac).
+These steps are for someone who wants to reproduce a package. Published dictionaries are
+built remotely: see [publication and recovery](docs/release-recovery.md).
 
 Every build uses new work/output directories. To test reproducibility, repeat with
 new directories and compare manifest payloads, source archives and unsigned runtime
@@ -52,7 +52,7 @@ and ordering are fixed. Runner image metadata is a separate receipt, not an inpu
 public resource identity.
 
 `pack.py prepare` produces unsigned candidate files. Publishing requires a separate
-Ed25519 signature. `tools/sign.swift` reads a protected key file or the dedicated
+Ed25519 signature. `tools/sign.swift` (on Linux `tools/sign_openssl.py`) reads a protected key file or the dedicated
 publish environment; it never prints private bytes. The public fixture key is only
 for contract tests and must never be trusted by an App release.
 
@@ -64,13 +64,12 @@ glyph qualification and build receipts. Only after complete anonymous download
 verification may a signed channel point at the new release. Failed builds retain the
 previous channel. `continuation` in `locks/release.json` records the package revision
 and per-profile channel sequences reached before this repository, so a first channel
-here continues above what installed Apps already accept. Since 2026-12-24 a maintainer
-publishes from a Mac by hand with `scripts/local-release.py --publish`; nothing checks
-upstream or publishes on a schedule. The `Public dictionaries` workflow remains
-available by manual dispatch. The producer resolves official upstream Releases to exact commits and
+here continues above what installed Apps already accept. Dictionaries are
+updated once a month. A [scheduler](docs/release-watcher.md) starts the `Public
+dictionaries` workflow, Codemagic compiles and tests on a Mac, and GitHub checks, signs
+and publishes the result. The producer resolves official upstream Releases to exact commits and
 never rolls back to an older or diverged release. Channel renewal keeps
-the existing package and signing gates. See [publication and recovery](docs/release-recovery.md)
-and the disabled [release watcher](docs/release-watcher.md). Published files are also copied to two
+the existing package and signing gates. See [publication and recovery](docs/release-recovery.md). Published files are also copied to two
 mirrors and old releases are pruned; see [mirrors and retention](docs/mirrors.md).
 
 Unchanged dictionary shards reuse qualified build results. Compatible Apps can use

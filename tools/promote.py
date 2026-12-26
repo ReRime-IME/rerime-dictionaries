@@ -13,6 +13,7 @@ from consumer_test import consumer_cases
 
 def require_plan(plan,now,profile=PROFILE):
     if plan.get('format_version')!=1 or plan.get('mode') not in ('build','refresh','noop'):raise ValueError('check-plan')
+    if plan.get('operation')=='trial':raise ValueError('trial-is-never-published')
     if plan.get('profile')!=profile:raise ValueError('check-profile')
     for field in ['tool_commit','upstream_revision']:
         if not re.fullmatch('[0-9a-f]{40}',plan.get(field,'')):raise ValueError('check-identity')

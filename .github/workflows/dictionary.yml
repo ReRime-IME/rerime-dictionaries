@@ -7,8 +7,15 @@ on:
     inputs:
       operation:
         type: choice
-        options: [release, renew]
+        # trial rebuilds the published revision, compares it and publishes nothing.
+        options: [release, renew, trial]
         default: release
+      # Where the native build runs. github is the manual fallback: its Macs are often
+      # not assigned (docs/release-recovery.md).
+      builder:
+        type: choice
+        options: [codemagic, github]
+        default: codemagic
       release_id:
         type: string
         default: ''
@@ -32,7 +39,7 @@ concurrency:
 jobs:
   check:
     if: github.repository == 'ReRime-IME/rerime-dictionaries' && github.ref == 'refs/heads/main'
-    runs-on: xcode-27
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       mode: ${{ steps.check.outputs.mode }}
@@ -45,12 +52,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Resolve the exact Xcode lock without a host-specific path
-        run: python3 scripts/select-xcode.py
-      - name: Compile the trusted signature verifier
-        run: |
-          mkdir -p .build/bin
-          xcrun swiftc tools/sign.swift -o .build/bin/sign
+      - name: Install the trusted signature verifier
+        run: install -D -m 0755 tools/sign_openssl.py .build/bin/sign
       - name: Validate producer contracts and promotion policy
         run: python3 -m unittest discover -s tests -v
       - name: Check relevant public input identities
@@ -71,9 +74,41 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The Mac work happens at Codemagic, which gets the public plan and no secret.
   build:
     needs: check
-    if: needs.check.outputs.mode == 'build'
+    if: needs.check.outputs.mode == 'build' && inputs.builder != 'github'
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    environment: dictionary-build
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: checked-input
+          path: ${{ runner.temp }}/rerime-check
+      - name: Build and test on a Codemagic Mac
+        env:
+          CODEMAGIC_TOKEN: ${{ secrets.CODEMAGIC_TOKEN }}
+          CODEMAGIC_APP_ID: ${{ vars.CODEMAGIC_APP_ID }}
+        run: exec python3 ci/codemagic.py --plan "$RUNNER_TEMP/rerime-check/check.json" --output "$RUNNER_TEMP/rerime-build-output"
+      - name: Compare a trial with the published release
+        if: inputs.operation == 'trial'
+        run: python3 ci/compare_published.py --plan "$RUNNER_TEMP/rerime-check/check.json" --output "$RUNNER_TEMP/rerime-build-output"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-public-dictionary
+          path: ${{ runner.temp }}/rerime-build-output
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  build-github:
+    needs: check
+    if: needs.check.outputs.mode == 'build' && inputs.builder == 'github'
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -108,6 +143,9 @@ jobs:
           RERIME_APP_BUILD: ${{ needs.check.outputs.minimum_app_build }}
           RERIME_PROFILE: ${{ needs.check.outputs.profile }}
         run: python3 tools/ci_build.py
+      - name: Compare a trial with the published release
+        if: inputs.operation == 'trial'
+        run: python3 ci/compare_published.py --plan "$RUNNER_TEMP/rerime-check/check.json" --output "$RUNNER_TEMP/rerime-build-output"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-public-dictionary
@@ -120,13 +158,14 @@ jobs:
         run: xcrun simctl shutdown "$RERIME_SIMULATOR_UDID"
 
   promote:
-    needs: [check, build]
+    needs: [check, build, build-github]
     if: >-
       always() && github.repository == 'ReRime-IME/rerime-dictionaries' && github.ref == 'refs/heads/main' &&
-      needs.check.result == 'success' &&
-      ((needs.check.outputs.mode == 'build' && needs.build.result == 'success') || needs.check.outputs.mode == 'refresh')
-    runs-on: xcode-27
-    timeout-minutes: 15
+      needs.check.result == 'success' && inputs.operation != 'trial' &&
+      ((needs.check.outputs.mode == 'build' && (needs.build.result == 'success' || needs.build-github.result == 'success')) ||
+      needs.check.outputs.mode == 'refresh')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: dictionary-release
     # Profiles build in parallel but publish one at a time: release revisions are
     # shared, and the channel branch takes one fast-forward writer at a time.
@@ -140,8 +179,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Resolve the exact Xcode lock without a host-specific path
-        run: python3 scripts/select-xcode.py
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: checked-input
@@ -151,10 +188,8 @@ jobs:
         with:
           name: unsigned-public-dictionary
           path: ${{ runner.temp }}/rerime-build-output
-      - name: Compile the trusted signer
-        run: |
-          mkdir -p .build/bin
-          xcrun swiftc tools/sign.swift -o .build/bin/sign
+      - name: Install the trusted signer
+        run: install -D -m 0755 tools/sign_openssl.py .build/bin/sign
       - name: Publish immutable assets, verify anonymous downloads, then promote
         env:
           GH_TOKEN: ${{ github.token }}
@@ -168,7 +203,7 @@ jobs:
   # would hold back the mirror workflow.
   cleanup:
     needs: promote
-    runs-on: xcode-27
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
     permissions:
@@ -181,3 +216,24 @@ jobs:
           for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id'); do
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
           done
+
+  # The watcher's log is private, so a failed run says so where the maintainer is notified.
+  report:
+    needs: [check, build, build-github, promote]
+    if: >-
+      always() && inputs.operation != 'trial' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the one open issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Dictionary release needs attention
+        run: |
+          body="[This run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) did not finish. The previous dictionaries stay available. See docs/release-recovery.md."
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 200 --json number,title --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [[ -n "$number" ]]; then gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body"; fi

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Check, build, test and optionally publish dictionaries on this Mac.
+"""Report what is due. Dictionaries are built remotely, not on this Mac.
 
-Runs the same stages as `.github/workflows/dictionary.yml` without a hosted runner.
-With no profile named it takes all three. --check only reports what is due; without
---publish nothing leaves this machine. After publishing it starts the mirror workflow,
-which otherwise runs only after a cloud release. Needs the locked Xcode, the locked iOS
-Simulator runtime and a signed-in `gh`. Publishing also needs RERIME_SIGNING_KEY_FILE,
-an owner-only file that is never printed or copied.
+Without options, or with --check, it only reads and reports. `.github/workflows/dictionary.yml`
+builds, tests and publishes. --build-on-this-mac is the last resort when every remote path is
+down: it compiles here, boots a Simulator and uses this Mac fully for minutes. It needs the
+locked Xcode, the locked iOS Simulator runtime and a signed-in `gh`. With --publish it also
+needs RERIME_SIGNING_KEY_FILE, an owner-only file that is never printed or copied, and
+starts the mirror workflow afterwards.
 """
 import argparse,fcntl,json,os,shutil,subprocess,sys,time
 from pathlib import Path
@@ -93,9 +93,11 @@ if __name__=='__main__':
     parser.add_argument('profiles',nargs='*',metavar='PROFILE',help='v4, v2 or v1; default: all three')
     parser.add_argument('--operation',choices=['release','renew'],default='release')
     action=parser.add_mutually_exclusive_group()
-    action.add_argument('--check',action='store_true',help='only report what is due')
-    action.add_argument('--publish',action='store_true')
+    action.add_argument('--check',action='store_true',help='only report what is due (default)')
+    action.add_argument('--build-on-this-mac',action='store_true',help='last resort: compile here instead of remotely')
+    parser.add_argument('--publish',action='store_true',help='only together with --build-on-this-mac')
     args=parser.parse_args()
+    if args.publish and not args.build_on_this_mac:parser.error('dictionaries are built remotely; --publish also needs --build-on-this-mac')
     if unknown:=set(args.profiles)-set(NAMES):parser.error('unknown profile: '+', '.join(sorted(unknown)))
     (ROOT/'.build').mkdir(exist_ok=True)
     with open(ROOT/'.build/local-release.lock','w') as lock:
@@ -105,6 +107,6 @@ if __name__=='__main__':
         tool('-m','unittest','discover','-s','tests','-q')
         published=False
         try:
-            for name in args.profiles or ['v4','v2','v1']:published|=release(name,args.operation,args.publish,args.check)
+            for name in args.profiles or ['v4','v2','v1']:published|=release(name,args.operation,args.publish,not args.build_on_this_mac)
         finally:
             if published:start_mirrors()  # Also when a later profile failed.

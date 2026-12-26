@@ -1,64 +1,41 @@
-# Private official-release watcher
+# Monthly scheduler
 
-> **Disabled since 2026-12-24.** GitHub rarely assigned a hosted runner to the runs it
-> dispatched, so dictionaries are now published by hand
-> [from a Mac](release-recovery.md#releasing-from-a-mac). The timer is stopped and
-> disabled; the installed code, state and credentials remain. This page describes how the
-> watcher works when enabled. Do not enable it alongside manual releases without deciding
-> which one publishes: both take the next shared package revision.
-
-The server performs outbound GitHub API requests. GitHub-hosted standard macOS
-runners retain the existing native build, consumer validation and protected signing
-key. Host addresses, login accounts, credentials and deployment receipts must never
-be added to this repository, workflow inputs, run names, artifacts or public logs.
+A small program on a private server starts one dictionary update a month and renews the signed
+channels. It only sends GitHub API requests: nothing is compiled on the server. Host addresses,
+login accounts, credentials and deployment receipts must never be added to this repository,
+workflow inputs, run names, artifacts or public logs.
 
 ## Behavior
 
-- Query the upstream latest official Release daily using ETag when supported.
-  Ignore drafts and prereleases, including `dict-nightly`. Ordinary branch commits
-  do not qualify. Cloud code resolves the tag (including annotated tags) to a commit.
-- Cloud code compares the current package's upstream commit against that Release.
-  A behind/diverged Release cannot roll data backward. Same/ahead Releases retain
-  relevant-file identity comparison before building.
-- Compare relevant producer blobs daily, with conditional requests. Recipe/tool
-  changes trigger a check even without a new upstream Release; docs-only commits
-  do not. Cloud validation still decides whether compilation is necessary.
-- A 15-minute systemd timer reconciles pending runs. When no work is pending and
-  daily checks are not due it performs no HTTP requests. It is not a 15-minute
-  upstream poll or a continuously running process.
-- One atomic local state file and flock prevent overlapping dispatches. A random
-  request ID is saved before POST. A timeout is reconciled against cloud run names;
-  it is never assumed to mean failure to dispatch. An unresolved dispatch after
-  24 hours blocks for operator review. Failed cloud runs retry after six hours,
-  up to three attempts; blocked status and the systemd failure are visible privately.
-- A run that GitHub dropped because no hosted machine took a queued job is not a
-  failed attempt: nothing ran. It reports `no-runner`, retries after three hours and
-  never blocks. The watcher recognizes it from the run's job list: the run is
-  `failure`, and every `cancelled` job has no runner and no steps. A build that
-  failed, timed out or was cancelled by a person still counts. When the shortage
-  lasts a day, the profile keeps reporting `no-runner` between retries, so the
-  systemd failure stays visible until a run gets a machine.
-- Completion is recorded only after the matching cloud run succeeds. A no-op due
-  to an older official Release is successful reconciliation, not a data downgrade.
-- A daily channel check requests `renew` within ten days of expiry. Cloud code
-  validates the signed current channel and manifest; renewal reuses the existing
-  package and preserves the last genuine upstream-check timestamp. The server's
-  channel read is only advisory and does not replace signature verification.
+- **When.** The update is due from the second Saturday of each month (UTC), the first time on
+  2027-01-09. Upstream releases in between are ignored.
+- **What.** The newest official upstream release that is at least seven days old, because
+  upstream often corrects a release within days. Drafts and prereleases, including
+  `dict-nightly`, never count. The choice is made once, so all profiles get the same release.
+  Cloud code resolves the tag to a commit and never goes back to an older one.
+- **Between updates.** A changed recipe or tool is published with the next monthly update, or
+  earlier by a [manual dispatch](release-recovery.md#compatibility-profiles).
+- **Renewal.** A daily channel check requests `renew` within ten days of expiry. Within three
+  days it comes before a new build. Cloud code validates the signed channel; renewal reuses the
+  package and keeps the last genuine upstream-check timestamp.
+- **Failure.** A failed run is retried after six hours. After three failed updates the profile
+  reports `gave-up` until the next month, and is still renewed. Three failed renewals report
+  `blocked`. GitHub also opens an issue for every failed run.
+- **No machine.** A run that GitHub dropped because no hosted machine took a queued job is not
+  a failed attempt. It reports `no-runner` and is retried after three hours.
+- **State.** One atomic state file and a lock prevent overlapping dispatches. A random request
+  ID is saved before the POST; a timeout is reconciled against run names, never assumed to
+  have failed. A dispatch that cannot be found after 24 hours blocks for review.
+- **Timer.** systemd starts the program every 15 minutes to follow a pending run. With nothing
+  pending it makes one request per profile a day.
+- An empty state file is safe: nothing is due before the next monthly date.
 
 ## Compatibility profiles
 
-The watcher serves `wanxiang-ios-arm64-rime1161-v1`, `wanxiang-ios-arm64-rime1161-v2`
-and `wanxiang-ios-arm64-rime1161-v4` (小鹤双拼) independently. A host still running the
-two-profile code serves only v1 and v2; there, v4 is released after an upstream update
-and renewed within 30 days by manual dispatch
-([publication and recovery](release-recovery.md#compatibility-profiles)) until the
-three-profile code is installed. The upstream Release and producer
-tree reads stay shared (one conditional request per day each). Each profile compares
-them against its own `completed_release`/`completed_producer`, so one new upstream
-Release leads to one check per profile: v1, then v2, then v4. Each profile also has its own
-daily channel read (`channels/<profile>.json` on `channel`), renewal, pending run,
-attempts, six-hour backoff and `blocked` state. A blocked or backing-off profile
-does not stop the others.
+The scheduler serves `wanxiang-ios-arm64-rime1161-v1`, `wanxiang-ios-arm64-rime1161-v2`
+and `wanxiang-ios-arm64-rime1161-v4` (小鹤双拼) independently. Each has its own
+`completed_period`, daily channel read (`channels/<profile>.json` on `channel`), renewal,
+pending run, attempts, backoff and `blocked` state. One that is blocked does not stop the others.
 
 - **One dispatch at a time.** Dispatch order is v1, v2, v4. Each later profile is
   dispatched on a later tick, after the earlier run is reconciled. The check jobs of
@@ -81,17 +58,10 @@ does not stop the others.
 - **Output.** Each run prints one redacted line such as
   `{"event":"tick","profiles":{"v1":"unchanged","v2":"unchanged","v4":"dispatched"},"run_ids":{...}}`.
   The service exits non-zero when any profile reports `blocked`, `failed`,
-  `no-runner`, `credential-required`, `channel-missing` or `channel-error`. `waiting` means
+  `gave-up`, `no-runner`, `credential-required`, `channel-missing` or `channel-error`. `waiting` means
   the profile has work queued behind another profile's dispatch.
-- **State compatibility.** `format_version` stays 1. v1 keeps its original
-  top-level fields. v2 and v4 live in the `profiles` object, keyed by profile ID.
-  An existing v1-only or two-profile state file loads unchanged and does not
-  re-dispatch a profile it has already completed. A profile whose entry starts empty
-  gets one `release` check after the upgrade, to record its completion; the cloud
-  check skips compilation when that profile's inputs are unchanged. The single-profile
-  code ignores `profiles` and writes it back untouched. The two-profile code rejects
-  a v4 entry (`state-profiles`), so a rollback to it needs that entry removed first
-  (see the rollback note below).
+- **State format.** `format_version` stays 1. v1 keeps its original top-level fields; v2 and
+  v4 live in the `profiles` object, keyed by profile ID.
 
 ## Credentials
 
@@ -113,77 +83,35 @@ to the unprivileged dynamic service user. Do not put it in shell arguments, publ
 workflow inputs, unit environment values, or command history. Do not copy a broad
 personal GitHub CLI credential to the server as a shortcut.
 
-## Install and activate
+## Install, update and activate
 
-1. Review a pinned commit and run `python3 -m unittest discover -s tests -v`.
-2. Transfer only its `ops/` directory to a task-owned private staging directory.
-3. As an authorized administrator, run `bash ops/install.sh FULL_COMMIT_SHA`.
-   It installs a versioned code directory, current symlink and systemd units;
-   it does not activate the timer or provision a credential.
-4. Read-only connectivity probe:
-   `python3 -I /opt/rerime-release-watch/current/release_watch.py --state /tmp/unused --probe`.
-   Probe mode reads public release/channel metadata only and creates no state.
-5. Provision the App credentials and drop-in described below (or the explicit PAT
-   fallback). Start the service manually, inspect
-   the redacted event, then start it again after the cloud run finishes. Confirm
-   matching `last_run_id`, success and `completed_release` in private state.
-6. Enable the timer with `systemctl enable --now rerime-release-watch.timer`.
-7. Only after the real dispatch/completion round trip is verified, remove GitHub
-   cron and automatic push triggers; retain explicit manual dispatch as recovery.
+`ops/setup-remote-builds.py` does this over SSH after its trial build has passed. To update
+only the server, use `--skip-trial`. It copies `ops/` from `main` to a temporary directory and
+runs `ops/activate.sh FULL_COMMIT_SHA` as root, which
 
-The service has no inbound listener, no root runtime, and no code auto-update.
-No DNS/firewall change is required. Root is used only for scoped installation and
-credential provisioning. Updates deploy another reviewed commit and change the
-current symlink. Local/source privacy scans precede every public push.
+1. stops when no GitHub credential is present, before changing anything;
+2. stops the timer and waits for a run in progress;
+3. installs a versioned directory and the units through `ops/install.sh`;
+4. runs the read-only probe (`--probe`);
+5. renames the state file of the former daily watcher to `state-daily-<time>.json`;
+6. starts the program once and turns the timer on only if that succeeds.
+
+The service has no inbound listener, no root runtime and no code auto-update. No DNS or
+firewall change is required.
 
 ## Inspect and recover
 
 Use `systemctl status rerime-release-watch.timer rerime-release-watch.service` and
 `journalctl -u rerime-release-watch.service` privately. Inspect token expiry/access
-when status reports `dispatch-access-or-input`; never print the token for debugging.
+when state holds `dispatch-access-or-input`; never print the token for debugging.
 A blocked state is deliberately not retried indefinitely. Stop the timer, back up
 state, verify the correlated GitHub run and current channel, repair the named issue,
 and clear only the resolved `blocked`/pending fields. Never mark a release completed
 without verifying its run outcome. Archive private state instead of erasing history.
 
-Rollback: stop/disable the timer and restore the prior weekly GitHub schedule.
-For a code rollback, switch `current` to the previous installed commit. Preserve
-public immutable releases, the signed channel and private credentials. The old
-App's 72-hour advisory is a separate UI maintenance item, not a reason to invent
-fresh upstream checks during renewal.
-
-### Updating the installed watcher (three-profile code)
-
-Deploying a reviewed commit is a separate, authorized step after merge:
-
-1. Wait until no run is in progress: `journalctl -u rerime-release-watch.service -n 5`
-   should show no `running` or `awaiting-run` result. Then
-   `systemctl stop rerime-release-watch.timer` and back up
-   `/var/lib/rerime-release-watch/state.json` privately.
-2. Transfer the merged commit's `ops/` directory and run
-   `bash ops/install.sh FULL_COMMIT_SHA` as an administrator. This installs a new
-   versioned directory and switches `current`; the App drop-in and state stay.
-3. Run the probe (step 4 above). It should report `probe-ok` with
-   `channel_days_remaining.v1`, `.v2` and `.v4` as positive integers. `null` means
-   that profile's channel file is missing.
-4. `systemctl start rerime-release-watch.service`, then check its line in the
-   journal. From two-profile state, expect v1 and v2 `unchanged` and v4 `dispatched`
-   (the one-time v4 seeding check), or an earlier profile `dispatched` if it has due
-   work. Start it again after each cloud run completes, and confirm `completed` for
-   that profile. Then confirm that
-   `profiles.wanxiang-ios-arm64-rime1161-v4.completed_release` is recorded in state.
-5. `systemctl start rerime-release-watch.timer`, and check
-   `systemctl list-timers rerime-release-watch.timer`.
-
-Rollback: stop the timer, run `ln -sfn /opt/rerime-release-watch/releases/PREVIOUS_SHA
-/opt/rerime-release-watch/current`, and start the timer again. Rolling back to the
-two-profile code needs one state change first: wait until v4 has no `pending` run,
-back up the state file, and delete only the
-`profiles.wanxiang-ios-arm64-rime1161-v4` entry. The two-profile code refuses state
-that contains it. v1 and v2 entries need no change. After the rollback, v4 releases
-and renewals fall back to manual dispatch, and when the three-profile code returns,
-v4 gets one seeding `release` check again. Rolling back to the single-profile code
-needs no state change; v2 and v4 stay dormant until the new code returns.
+Rollback: stop the timer, point `/opt/rerime-release-watch/current` at the previous directory in
+`releases/`, put the state file that belongs to it back, and start the timer. Preserve public
+immutable releases, the signed channel and private credentials.
 
 ## GitHub App authentication migration
 

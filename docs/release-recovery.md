@@ -1,16 +1,58 @@
 # Publication and recovery
 
-Since 2026-12-24 a maintainer publishes by hand [from a Mac](#releasing-from-a-mac).
-Nothing checks upstream, publishes or renews a channel on a schedule, so run
-`--publish` at least once a month. `Public dictionaries` still accepts explicit workflow
-dispatches as a fallback; GitHub cron and producer-push triggers are disabled. The
-[release watcher](release-watcher.md) that used to dispatch it is disabled.
+Dictionaries are built remotely and updated once a month. No step runs on a maintainer's
+computer.
+
+| Step | Where | Holds |
+| --- | --- | --- |
+| Start the monthly update, renew channels | The [scheduler](release-watcher.md) on a private server | A GitHub App key that can only start workflows here |
+| Check inputs, take the next revision | GitHub, Linux | Nothing |
+| Compile, qualify glyphs, consumer tests | [Codemagic](#the-codemagic-build), macOS with Xcode 27.1 | Nothing |
+| Validate, sign, publish, advance the channel | GitHub, Linux | The signing key (`dictionary-release`) |
+
+GitHub's own Macs are the manual fallback, because from 2026-12-08 most jobs that asked for
+one were dropped unassigned. GitHub cron and push triggers stay off.
+
+## The Codemagic build
+
+The `build` job runs `ci/codemagic.py`. It starts the workflow in `codemagic.yaml` with the
+check plan, waits up to 150 minutes, downloads one tar file and accepts only flat, plain files
+from it. The Codemagic side, `ci/codemagic_build.py`, checks out the exact planned commit and
+runs the same producer as every other path. Its result is untrusted: the promotion step checks
+the file list, hashes and identities before the signing key is used. Codemagic never holds
+that key.
+
+- The API token is the secret `CODEMAGIC_TOKEN` in the environment `dictionary-build`, which
+  only `main` can use. `CODEMAGIC_APP_ID` is a variable there.
+- A personal account has 250 free Mac minutes a month (checked 2026-12-26). One update builds
+  three profiles.
+- Cancelling the GitHub run also cancels the Codemagic build.
+
+**Set up, or replace the token.** The script asks for the token, stores it, runs a trial and
+turns the scheduler on. It can be repeated; `--skip-server` and `--skip-trial` leave parts out.
+
+```sh
+python3 ops/setup-remote-builds.py
+```
+
+**Trial.** `operation=trial` rebuilds the upstream revision that is already published and
+compares every file except the build receipt. It publishes nothing. Use it after a change to
+the build machine, Xcode or the tools. A deliberate dictionary change makes files differ too;
+the job summary names them.
+
+```sh
+gh workflow run dictionary.yml --repo ReRime-IME/rerime-dictionaries --ref main \
+  -f operation=trial -f profile=wanxiang-ios-arm64-rime1161-v4
+```
+
+**When Codemagic is down,** add `-f builder=github` to any dispatch. It uses the `xcode-27`
+runner, may be dropped after about 15 minutes without a machine, and can be started again.
 
 ## Compatibility profiles
 
 The `profile` input selects `wanxiang-ios-arm64-rime1161-v1` (the default),
 `wanxiang-ios-arm64-rime1161-v2` or `wanxiang-ios-arm64-rime1161-v4` (adds 小鹤双拼). A
-local release takes all three in turn; a workflow dispatch takes one. Each profile
+workflow dispatch takes one. Each profile
 has its own signed channel file (`channels/<profile>.json`), input identity (its
 recipe lock), App build floor and workflow concurrency group. Package revisions are
 shared across profiles: each run's check job takes the next free revision, so two
@@ -40,31 +82,29 @@ gh workflow run dictionary.yml --repo ReRime-IME/rerime-dictionaries --ref main 
 Recovery below applies per profile: a missing channel only blocks a fresh check
 when that same profile already has a published release.
 
-## Releasing from a Mac
+## The local script
 
-`scripts/local-release.py` runs the workflow's stages on a Mac, so a release does not
-wait for a hosted runner. Building all three profiles takes a few minutes.
+`scripts/local-release.py` only reports by default: what is due, and the days until each
+channel expires.
 
 ```sh
-python3 scripts/local-release.py --check   # What is due, and days until each channel expires.
-python3 scripts/local-release.py           # Check, build and test only.
-RERIME_SIGNING_KEY_FILE=/path/to/key python3 scripts/local-release.py --publish
+python3 scripts/local-release.py
 ```
 
-- It needs the locked Xcode, the locked iOS Simulator runtime and a signed-in `gh`.
-  It creates its own Simulator and deletes it afterwards.
-- It takes v4, v2 and v1 in turn, or only the profiles named. Unchanged dictionaries are
-  not rebuilt; a release check more than a day after the last one renews the channel for
-  another 30 days. So one `--publish` run a month keeps every channel valid.
-- After publishing it starts `Dictionary mirrors`, which a local release does not trigger.
-- `--publish` refuses a checkout that is not a clean, current `main`, a key file that
-  others can read, and any cloud run that is still active: both paths take the next
-  shared package revision. The promotion step, its key check and its anonymous
-  download checks are the same as in the workflow.
-- Results stay in `.build/local/<time>-<profile>/`.
-- After an Xcode upgrade the build stops at its version check and publishes nothing.
-  Update `locks/engine.json`, build and test without `--publish`, and merge the change
-  before publishing again.
+It keeps one emergency use, when neither Codemagic nor GitHub can build and a channel is about
+to expire. `--build-on-this-mac` compiles on this computer and keeps it busy for minutes; with
+`--publish` it also publishes. Both need the maintainer's explicit decision. `--publish` alone
+is refused, so an old scheduled command cannot start a local build.
+
+- It needs the locked Xcode, the locked iOS Simulator runtime and a signed-in `gh`. It
+  creates its own Simulator and deletes it afterwards.
+- `--publish` refuses a checkout that is not a clean, current `main`, a key file that others
+  can read, and any cloud run that is still active. `RERIME_SIGNING_KEY_FILE` names the key.
+  The promotion checks are the same as in the workflow.
+- It then starts `Dictionary mirrors`. Results stay in `.build/local/<time>-<profile>/`.
+
+After an Xcode upgrade a build stops at its version check and publishes nothing. Update
+`locks/engine.json` and `codemagic.yaml` together, then run a trial.
 
 ## Checks and expiry
 
@@ -75,8 +115,7 @@ installed dictionaries keep working offline. Renewal preserves the last genuine 
 Older clients may consequently show their 72-hour freshness advisory during a quiet
 upstream period; it does not invalidate installed dictionaries.
 
-All workflow jobs use the standard public-repository `xcode-27` runner (public preview).
-The producer requires Xcode 27.1 (27A9275), arm64 and an existing iOS 27.0
+The check, publish and cleanup jobs use `ubuntu-latest`. The producer requires Xcode 27.1 (27A9275), arm64 and an existing iOS 27.0
 iPhone from the explicit selector allowlist. An image
 change that removes this combination fails qualification; it does not silently
 approve another OS. Check/build jobs have read-only repository access. Only the
@@ -111,6 +150,9 @@ GitHub environment. Only its public key is committed under `keys/`. Rotation req
 an App trust update before using the new key; remote metadata cannot introduce a
 new trust root. Stop the workflow to pause future promotion while preserving all
 published assets and current client installations.
+
+A failed release or renewal opens the issue "Dictionary release needs attention", or adds a
+comment to it. Close it once the channel is current again.
 
 An accepted workflow dispatch is not proof of completion. Confirm the matching run
 succeeded and that the channel names the new release.

@@ -1,5 +1,5 @@
 [Unit]
-Description=ReRime official release watcher
+Description=ReRime monthly dictionary scheduler
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/etc/rerime-release-watch/github-token

@@ -22,7 +22,7 @@ remains separate from candidate/commit correctness.
 
 ## Cadence and compatibility
 
-A maintainer publishes by hand, normally [from a Mac](release-recovery.md#releasing-from-a-mac).
+They are published with the next monthly update, or earlier by a [manual dispatch](release-recovery.md).
 Each run checks the latest official upstream Release; ordinary commits, drafts and
 prereleases do not trigger a dictionary update. Workflow dispatch is the only cloud
 build/publication entry.
